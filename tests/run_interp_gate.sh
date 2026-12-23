@@ -45,7 +45,7 @@ truth = json.load(open(sys.argv[2]))["timing"]["delay"]
 
 TOL = 0.15
 worst = 0.0
-for key in ("cell_rise", "cell_fall"):
+for key in ("cell_rise", "cell_fall", "rise_transition", "fall_transition"):
     for ri, (row_i, row_t) in enumerate(zip(interp[key], truth[key])):
         for ci, (v_i, v_t) in enumerate(zip(row_i, row_t)):
             err = abs(v_i - v_t) / v_t
@@ -53,14 +53,6 @@ for key in ("cell_rise", "cell_fall"):
             assert err <= TOL, (
                 f"{key}[{ri}][{ci}]: interp {v_i:.4f} vs measured {v_t:.4f} "
                 f"({err*100:.1f}% > {TOL*100:.0f}%)")
-for key in ("rise_transition", "fall_transition"):
-    for ci, (v_i, v_t) in enumerate(zip(interp[key], truth[key])):
-        if v_i is None or v_t is None:
-            continue
-        err = abs(v_i - v_t) / v_t
-        worst = max(worst, err)
-        assert err <= TOL, f"{key}[{ci}] off by {err*100:.1f}%"
-
 print(f"  PASS: held-out d128 residual max {worst*100:.2f}% <= {TOL*100:.0f}%")
 EOF
 

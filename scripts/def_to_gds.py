@@ -129,6 +129,21 @@ def stream_def_to_gds(args: argparse.Namespace) -> None:
             f"top cell {args.top_cell!r} was not imported; available tops: {available}"
         )
 
+    # DEF pin rectangles are conductors as well as access markers. In
+    # particular, a controller output runs across the full height on M3,
+    # while its routed wire may end at a single via. Keep the 251 marker
+    # and label, and draw the metal on datatype 0 for physical continuity.
+    for name, layer in ASAP7_GDS_LAYERS.items():
+        if not name.startswith("M"):
+            continue
+        pins = layout.find_layer(layer, 251)
+        if pins is None:
+            continue
+        drawing = top.shapes(layout.layer(layer, 0))
+        for pin in top.shapes(pins).each():
+            if pin.is_box() or pin.is_polygon() or pin.is_path():
+                drawing.insert(pin)
+
     instance_count = sum(1 for _ in top.each_inst())
     if layout.cells() <= 1 or instance_count == 0:
         raise RuntimeError(

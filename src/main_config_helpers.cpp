@@ -78,6 +78,12 @@ MainCliOptions parseMainCliOptions(int argc, char** argv) {
         .help("Path to ASAP7 platform (default: <openroad>/platform/asap7)")
         .default_value(std::string(""));
 
+    program.add_argument("--liberty-only")
+        .help("Read an existing single-port macro LEF and export Liberty without rerouting (requires --output-lib).")
+        .default_value(std::string(""));
+    program.add_argument("--output-lib")
+        .help("Path of the new .lib when using --liberty-only.")
+        .default_value(std::string(""));
     program.add_argument("--liberty-from")
         .help("Characterization JSON with measured values overriding the "
               "estimated Liberty constants (timing tables, leakage, caps).")
@@ -123,6 +129,12 @@ MainCliOptions parseMainCliOptions(int argc, char** argv) {
     options.openroad_path         = program.get<std::string>("--openroad-path");
     options.platform_path         = program.get<std::string>("--platform-path");
     options.liberty_from_json     = program.get<std::string>("--liberty-from");
+    options.liberty_only_lef      = program.get<std::string>("--liberty-only");
+    options.output_lib            = program.get<std::string>("--output-lib");
+    if (options.liberty_only_lef.empty() != options.output_lib.empty()) {
+        LOGE << "--liberty-only LEF and --output-lib LIB must be supplied together";
+        std::exit(1);
+    }
     options.bitcell_width         = program.get<double>("--bitcell-width");
     options.bitcell_height        = program.get<double>("--bitcell-height");
     options.num_rows_per_mux      = program.get<unsigned>("--num-rows-per-mux");
@@ -146,6 +158,14 @@ MainCliOptions parseMainCliOptions(int argc, char** argv) {
         options.single_port = true;
     }
 
+    if (!options.num_wls || !options.num_data_bits || !options.num_banks || !options.num_rows_per_mux) {
+        LOGE << "Array dimensions, bank count and mux factor must be positive.";
+        std::exit(1);
+    }
+    if (options.use_openroad && options.num_rows_per_mux != 4) {
+        LOGE << "Only the 4:1 column mux has complete routing in the OpenROAD flow.";
+        std::exit(1);
+    }
     if (options.num_wls % 2 != 0) {
         LOGE << "Error: --num-wls must be an even number.";
         std::exit(1);

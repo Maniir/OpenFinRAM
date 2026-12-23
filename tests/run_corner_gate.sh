@@ -11,8 +11,7 @@ set -u
 cd "$(dirname "$0")/.."
 REPO="$(pwd)"
 
-XYCE="/home/jeff/iv4/local/xyce-14.4/bin/Xyce"
-[ -x "$XYCE" ] || XYCE="$(command -v Xyce || true)"
+XYCE="$(command -v "${XYCE:-Xyce}" || true)"
 if [ -z "${XYCE:-}" ] || [ ! -x "$XYCE" ]; then
     echo "SKIP: Xyce not available"
     exit 77
@@ -28,21 +27,18 @@ BIN="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")"
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 
-declare -A VDD=( [SS]=0.63 [TT]=0.70 [FF]=0.77 )
 for CORNER in TT SS FF; do
-    echo "[corner $CORNER @ ${VDD[$CORNER]} V] sweep d64..."
-    python3 scripts/characterize_read.py --mode sweep --depths 64 \
-        --simulator xyce --sim-exe "$XYCE" --real-device \
-        --models "$REPO/tech/models/hspice/7nm_${CORNER}.pm" \
-        --vdd "${VDD[$CORNER]}" \
-        --workdir "$OUT/sweep_$CORNER" >"$OUT/sweep_$CORNER.log" 2>&1 \
+    echo "[corner $CORNER] sram_x4x4x1..."
+    (cd "$OUT" && python3 "$REPO/scripts/characterize_macro.py" \
+        --macro sram_x4x4x1 --sim-exe "$XYCE" --corner "$CORNER" \
+        --output "$OUT/$CORNER.json") >"$OUT/sweep_$CORNER.log" 2>&1 \
         || { echo "FAIL: $CORNER sweep failed"; tail -8 "$OUT/sweep_$CORNER.log"; exit 1; }
 done
 
 echo "emitting corner Liberty files..."
 declare -A LIBPATH
 for CORNER in TT SS FF; do
-    JSON=$(ls "$OUT"/sweep_$CORNER/sweep_d64*.json | head -1)
+    JSON="$OUT/$CORNER.json"
     RUN="$OUT/run_$CORNER"
     mkdir -p "$RUN/results"
     ln -sfn "$REPO/tech" "$RUN/tech"
@@ -72,9 +68,17 @@ ss, tt, ff = (mid_cell_rise(p) for p in sys.argv[1:4])
 print(f"  clk->Q @mid-grid: SS={ss*1e3:.1f} ps  TT={tt*1e3:.1f} ps  FF={ff*1e3:.1f} ps")
 assert ss > tt > ff, f"corner ordering violated: SS({ss}) TT({tt}) FF({ff})"
 
-for path, want_v, name in zip(sys.argv[1:4], (0.63, 0.70, 0.77), ("SS","TT","FF")):
+for path, want_v, want_t, name in zip(sys.argv[1:4], (0.63, 0.70, 0.77), (100,25,0), ("SS","TT","FF")):
     v = nominal_volt(path)
     assert abs(v - want_v) < 1e-6, f"{name}: nom_voltage {v} != {want_v}"
+    lib = open(path).read()
+    assert f"nom_temperature : {want_t};" in lib
+    assert f"sram_x4x4x1 {name}. MEASURED XYCE SWEEP" in lib
+    assert "slew_lower_threshold_pct_rise : 10;" in lib
+    assert "slew_upper_threshold_pct_fall : 90;" in lib
+    for arc in ("cell_rise", "cell_fall", "rise_transition", "fall_transition"):
+        body = re.search(rf"\b{arc}\s*\([^)]*\)\s*\{{(.*?)\}}", lib, re.S).group(1)
+        assert "index_2" in body and len(re.findall(r'"[^"]+"', body)) == 5, arc
     print(f"  {name}: nom_voltage={v} oc={oc_name(path)} OK")
 
 print("  PASS: SS > TT > FF and each lib carries its own corner")

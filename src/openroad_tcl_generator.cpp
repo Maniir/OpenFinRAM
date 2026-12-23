@@ -1,4 +1,5 @@
 #include "openroad_tcl_generator.hpp"
+#include "controller_array_pins.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -221,13 +222,22 @@ bool OpenRoadTclGenerator::generate_run_tcl(double width, double height,
     file << "make_tracks M3 -x_offset 0 -y_offset 0 -x_pitch 0.036 -y_pitch 0.036\n";
     file << "make_tracks M4 -x_offset 0 -y_offset 0 -x_pitch 0.048 -y_pitch 0.048\n";
     file << "make_tracks M5 -x_offset 0 -y_offset 0 -x_pitch 0.048 -y_pitch 0.048\n";
-    file << "place_pins -hor_layers M4 -ver_layers M5\n\n";
+    place_array_pins(file, num_wlt, num_mux, col_width, bitcell_width_, width, height, addr_width);
 
     // Global connections
     file << "add_global_connection -net VDD -pin_pattern {^VDD$} -power\n";
     file << "add_global_connection -net VSS -pin_pattern {^VSS$} -ground\n";
     file << "global_connect\n\n";
+    // Reserve controller supplies before routing any signals. The macro
+    // integrator extends these M5 stripes across both SRAM arrays.
     file << "set_voltage 0.7\n";
+    file << R"PDN(set_voltage_domain -name CORE -power VDD -ground VSS
+define_pdn_grid -name controller -voltage_domains CORE
+add_pdn_stripe -grid controller -layer M1 -width 0.018 -followpins
+add_pdn_stripe -grid controller -layer M5 -width 0.120 -offset 0.288 -spacing 0.168 -pitch 3.024 -starts_with POWER
+add_pdn_connect -grid controller -layers {M1 M5}
+pdngen
+)PDN";
     file << "tapcell -distance 14 -tapcell_master TAPCELL_ASAP7_75t_R\n\n";
 
     // Preserve the explicitly instantiated physical delay line while allowing
@@ -261,7 +271,9 @@ bool OpenRoadTclGenerator::generate_run_tcl(double width, double height,
     file << "estimate_parasitics -placement\n";
     file << "repair_timing -setup -max_utilization 90 -max_buffer_percent 20\n";
     file << "repair_timing -hold -max_utilization 90 -max_buffer_percent 20\n";
-    file << "detailed_placement -incremental\n";
+    // Some LibreLane OpenROAD builds lack the incremental flag. Legalize
+    // again after hold repair on all versions, checking the same constraints.
+    file << "detailed_placement\n";
     file << "check_placement -verbose -report_file_name placement_post_cts.rpt\n\n";
 
     // Fill before routing so filler geometry participates in detailed-route
@@ -306,14 +318,6 @@ bool OpenRoadTclGenerator::generate_run_tcl(double width, double height,
     file << "if {$setup_slack < -0.001} { error \"PERIPHERY_STA: setup timing violation $setup_slack ns\" }\n";
     file << "if {$hold_slack < -0.001} { error \"PERIPHERY_STA: hold timing violation $hold_slack ns\" }\n";
     file << "puts \"PERIPHERY_STA_PASS paths=[llength $final_paths] setup_slack=$setup_slack hold_slack=$hold_slack\"\n\n";
-
-    // Physical pin creation for stacked_colgrp alignment (M3)
-    // Reuse Innovus pin logic but emit OpenROAD add_pin / place_pin patterns
-    // For MVP, we keep random pin placement; exact M3 alignment is handled by LayoutGenerator's final top-level pin remapping.
-    // Emit a comment documenting the expected pin map for downstream GDS integration.
-    file << "# Expected M3 pins for stacked_colgrp (handled by LayoutGenerator):\n";
-    file << "#   WLT[" << num_wlt*num_mux-1 << ":0] WLB[" << num_wlb*num_mux-1 << ":0] at M3 y=[-0.15," << height+0.15 << "]\n";
-    file << "#   blprechtn/yseltn/yselt/wrena/saprechn/sae/wrenan etc. per col_width=" << col_width << "\n\n";
 
     // OpenROAD 2.0 has no GDS writer. Emit DEF/ODB here; OpenRoadManager
     // streams the DEF through KLayout and substitutes full standard-cell GDS.

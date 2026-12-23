@@ -180,20 +180,24 @@ std::string liberty_identifier_token(std::string s) {
     return s;
 }
 
+std::string macro_name(const MainCliOptions& options) {
+    return "sram_x" + std::to_string(options.num_wls * 2) + "x" +
+           std::to_string(options.num_data_bits) + "x" +
+           std::to_string(options.num_banks);
+}
+
 std::string build_estimated_liberty(const MainCliOptions& options,
                                     const MacroSize& size,
                                     const CharacterizationData* data,
                                     const CharacterizationTiming* timing,
                                     const std::string& suffix) {
-    const std::string cell_name =
-        "sram_x" + std::to_string(options.num_wls * 2) + "x" +
-        std::to_string(options.num_data_bits) + "x" +
-        std::to_string(options.num_banks) + suffix;
+    const std::string cell_name = macro_name(options) + suffix;
+    const bool macro_timing = data && !data->macro.empty();
     const int addr_width = get_addr_width(options);
     const std::string data_type = cell_name + "_DATA";
     const std::string address_type = cell_name + "_ADDRESS";
     const std::string sdel_type = cell_name + "_SDEL";
-    const std::string delay_template = cell_name + "_estimated_delay";
+    const std::string delay_template = cell_name + (macro_timing ? "_read_delay" : "_estimated_delay");
     const std::string slew_template = cell_name + "_estimated_slew";
     const std::string constraint_template = cell_name + "_estimated_constraint";
 
@@ -204,13 +208,14 @@ std::string build_estimated_liberty(const MainCliOptions& options,
     constexpr double kClockToQ = 0.218;   // ns
     constexpr double kMinPeriod = 0.157;  // ns
     const bool measured_delay = timing && timing->delay.present;
+    const bool slew_grid = measured_delay && !timing->delay.rise_transition_grid.empty();
     const double min_period = scalar_or(data, data ? data->clock_min_period : kMinPeriod, kMinPeriod);
 
     std::ostringstream out;
-    out << "library (" << cell_name << "_estimated) {\n";
+    out << "library (" << cell_name << (macro_timing ? "_column" : "_estimated") << ") {\n";
     out << "  technology (cmos);\n";
     out << "  delay_model : table_lookup;\n";
-    out << "  revision : \"OpenFinRAM estimated-1\";\n";
+    out << "  revision : \"OpenFinRAM " << (macro_timing ? "column-1" : "estimated-1") << "\";\n";
     if (data && !data->comment.empty()) {
         out << "  comment : \"" << liberty_quote(data->comment) << "\";\n";
     } else {
@@ -245,10 +250,12 @@ std::string build_estimated_liberty(const MainCliOptions& options,
     out << "  input_threshold_pct_rise : 50;\n";
     out << "  output_threshold_pct_fall : 50;\n";
     out << "  output_threshold_pct_rise : 50;\n";
-    out << "  slew_lower_threshold_pct_fall : 20;\n";
-    out << "  slew_upper_threshold_pct_fall : 80;\n";
-    out << "  slew_lower_threshold_pct_rise : 20;\n";
-    out << "  slew_upper_threshold_pct_rise : 80;\n";
+    for (const char* edge : {"fall", "rise"}) {
+        out << "  slew_lower_threshold_pct_" << edge << " : "
+            << num(data ? data->slew_lower_pct : 20) << ";\n";
+        out << "  slew_upper_threshold_pct_" << edge << " : "
+            << num(data ? data->slew_upper_pct : 80) << ";\n";
+    }
     std::string oc_name =
         data && !data->operating_conditions.name.empty()
             ? data->operating_conditions.name
@@ -415,8 +422,12 @@ std::string build_estimated_liberty(const MainCliOptions& options,
             out << num(v[i]);
         }
     };
-    const std::pair<const char*, const Table2D*> delay_tables[2] = {
+    std::vector<std::pair<const char*, const Table2D*>> delay_tables = {
         {"cell_rise", &cell_rise}, {"cell_fall", &cell_fall}};
+    if (slew_grid) {
+        delay_tables.emplace_back("rise_transition", &timing->delay.rise_transition_grid);
+        delay_tables.emplace_back("fall_transition", &timing->delay.fall_transition_grid);
+    }
     for (const auto& entry : delay_tables) {
         out << "        " << entry.first << " (" << delay_template << ") {\n";
         out << "          index_1 (\"";
@@ -438,6 +449,7 @@ std::string build_estimated_liberty(const MainCliOptions& options,
     const std::pair<const char*, const std::vector<double>*> slew_tables[2] = {
         {"rise_transition", &rise_tr}, {"fall_transition", &fall_tr}};
     for (const auto& entry : slew_tables) {
+        if (slew_grid) break;
         out << "        " << entry.first << " (" << slew_template << ") {\n";
         out << "          index_1 (\"";
         join(d_idx2);
@@ -465,6 +477,12 @@ bool export_estimated_liberty(const MainCliOptions& options,
         if (error) {
             *error = "Estimated Liberty generation currently supports the single-port interface only";
         }
+        return false;
+    }
+
+    if (char_data && !char_data->macro.empty() && char_data->macro != macro_name(options)) {
+        if (error) *error = "Timing data for " + char_data->macro +
+                            " cannot be used for " + macro_name(options);
         return false;
     }
 

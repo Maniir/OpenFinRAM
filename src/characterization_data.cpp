@@ -260,15 +260,28 @@ bool parse_delay(const JValue& obj, CharacterizationDelay& out, std::string* err
         return false;
     }
     const size_t r = out.index_1.size(), c = out.index_2.size();
+    const auto valid_axis = [](const std::vector<double>& axis) {
+        if (axis.empty() || axis.front() < 0) return false;
+        for (size_t i = 1; i < axis.size(); ++i) {
+            if (axis[i] <= axis[i - 1]) return false;
+        }
+        return true;
+    };
+    if (!valid_axis(out.index_1) || !valid_axis(out.index_2)) {
+        if (error) *error = "delay axes must be nonempty, nonnegative and strictly increasing";
+        return false;
+    }
     if (!get_matrix(obj, "cell_rise", out.cell_rise, r, c) ||
         !get_matrix(obj, "cell_fall", out.cell_fall, r, c)) {
         if (error) *error = "cell_rise/cell_fall must be index_1 x index_2 matrices";
         return false;
     }
-    if (!get_vector(obj, "rise_transition", out.rise_transition) ||
-        !get_vector(obj, "fall_transition", out.fall_transition) ||
-        out.rise_transition.size() != c || out.fall_transition.size() != c) {
-        if (error) *error = "rise/fall_transition must have one entry per index_2 point";
+    const bool grid = get_matrix(obj, "rise_transition", out.rise_transition_grid, r, c) &&
+                      get_matrix(obj, "fall_transition", out.fall_transition_grid, r, c);
+    if (!grid && (!get_vector(obj, "rise_transition", out.rise_transition) ||
+                  !get_vector(obj, "fall_transition", out.fall_transition) ||
+                  out.rise_transition.size() != c || out.fall_transition.size() != c)) {
+        if (error) *error = "rise/fall_transition must both be grids or both load vectors";
         return false;
     }
     out.present = true;
@@ -332,6 +345,25 @@ bool load_characterization_json(const std::string& path,
     if (root.type != JValue::OBJ) {
         if (error) *error = "Characterization JSON root must be an object";
         return false;
+    }
+
+    out = CharacterizationData{};
+    if (const JValue* macro = root.find("macro")) {
+        if (macro->type != JValue::STR || !is_liberty_identifier(macro->string) ||
+            !root.find("timing")) {
+            if (error) *error = "macro-specific characterization needs a cell name and timing";
+            return false;
+        }
+        out.macro = macro->string;
+    }
+    if (root.find("slew_lower_pct") || root.find("slew_upper_pct")) {
+        if (!get_number(root, "slew_lower_pct", out.slew_lower_pct) ||
+            !get_number(root, "slew_upper_pct", out.slew_upper_pct) ||
+            out.slew_lower_pct < 0 || out.slew_upper_pct > 100 ||
+            out.slew_lower_pct >= out.slew_upper_pct) {
+            if (error) *error = "invalid slew threshold percentages";
+            return false;
+        }
     }
 
     double num = 0;

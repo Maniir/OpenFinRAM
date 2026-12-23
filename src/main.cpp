@@ -31,6 +31,8 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <filesystem>
+#include <fstream>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -53,6 +55,46 @@ int main(int argc, char **argv) {
 
     // Parse CLI options
     MainCliOptions cli_options = parseMainCliOptions(argc, argv);
+    // The open flow must never silently launch a licensed tool. Use the
+    // optional measured JSON for timing, or emit an explicitly estimated model.
+    if (cli_options.openroad_only || !cli_options.liberty_from_json.empty()) {
+        cli_options.skip_characterization = true;
+    }
+    std::string liberty_error;
+    OpenFinRAM::CharacterizationData char_data;
+    const auto* timing = cli_options.liberty_from_json.empty() ? nullptr : &char_data;
+    if (timing && !OpenFinRAM::load_characterization_json(
+            cli_options.liberty_from_json, char_data, &liberty_error)) {
+        LOGE << "Invalid characterization JSON: " << liberty_error;
+        return 1;
+    }
+    const std::string cell_name =
+        "sram_x" + std::to_string(cli_options.num_wls * 2) + "x" +
+        std::to_string(cli_options.num_data_bits) + "x" +
+        std::to_string(cli_options.num_banks);
+    auto write_liberty = [&](const std::string& lef, const std::string& lib) {
+        if (!OpenFinRAM::export_estimated_liberty(cli_options, lef, lib, &liberty_error, timing)) {
+            LOGE << "Liberty export failed: " << liberty_error;
+            return false;
+        }
+        return true;
+    };
+    if (!cli_options.liberty_only_lef.empty()) {
+        // Export additional corners against the exact same layout. Reject
+        // unrelated LEFs rather than silently borrowing their area.
+        std::ifstream input(cli_options.liberty_only_lef);
+        std::string token, name;
+        while (input >> token && token != "MACRO") {}
+        if (!(input >> name) || name != cell_name) {
+            LOGE << "Expected LEF for " << cell_name << " at " << cli_options.liberty_only_lef;
+            return 1;
+        }
+        if (std::filesystem::exists(cli_options.output_lib)) {
+            LOGE << "Refusing to overwrite " << cli_options.output_lib;
+            return 1;
+        }
+        return write_liberty(cli_options.liberty_only_lef, cli_options.output_lib) ? 0 : 1;
+    }
 
     // Generate SPICE netlist
     LOGI << "=== Generating SPICE Netlist ===";
@@ -96,6 +138,10 @@ int main(int argc, char **argv) {
 
     SpiceIntegrator integrator(cli_options);
     if (!integrator.integrate_sram()) {
+        if (cli_options.use_openroad) {
+            LOGE << "Incomplete SRAM SPICE integration.";
+            return 1;
+        }
         LOGW << "SRAM integration failed, skipping.";
     }
 
@@ -122,9 +168,13 @@ int main(int argc, char **argv) {
     }
 
     // Run LVS (create lvs folder, generate _run_control.svrf, run calibre)
-    LvsManager lvs_manager(cli_options);
-    if (!lvs_manager.run_lvs()) {
-        LOGW << "LVS failed, skipping.";
+    if (cli_options.use_openroad) {
+        LOGW << "OpenROAD flow: Calibre LVS not run. Layout is unverified.";
+    } else {
+        LvsManager lvs_manager(cli_options);
+        if (!lvs_manager.run_lvs()) {
+            LOGW << "LVS failed, skipping.";
+        }
     }
 
     // Export LEF file for the generated SRAM layout
@@ -137,32 +187,9 @@ int main(int argc, char **argv) {
     // Leave a usable early-PPA timing model when characterization was
     // explicitly skipped or could not run. A successful SiliconSmart model is
     // never overwritten by this estimated fallback.
-    if (cli_options.skip_characterization || !characterization_ok) {
-        const std::string cell_name =
-            "sram_x" + std::to_string(cli_options.num_wls * 2) + "x" +
-            std::to_string(cli_options.num_data_bits) + "x" +
-            std::to_string(cli_options.num_banks);
-        const std::string result_dir =
-            "./results/" + cell_name + "_" + get_run_timestamp();
-        std::string liberty_error;
-        OpenFinRAM::CharacterizationData char_data;
-        OpenFinRAM::CharacterizationData* char_ptr = nullptr;
-        if (!cli_options.liberty_from_json.empty()) {
-            if (OpenFinRAM::load_characterization_json(
-                    cli_options.liberty_from_json, char_data, &liberty_error)) {
-                char_ptr = &char_data;
-            } else {
-                LOGW << "Characterization JSON load failed, falling back to "
-                        "estimated constants: " << liberty_error;
-            }
-        }
-        if (!OpenFinRAM::export_estimated_liberty(
-                cli_options,
-                result_dir + "/" + cell_name + ".lef",
-                result_dir + "/" + cell_name + ".lib",
-                &liberty_error,
-                char_ptr)) {
-            LOGW << "Estimated Liberty export failed: " << liberty_error;
-        }
+    if (cli_options.single_port && (cli_options.skip_characterization || !characterization_ok)) {
+        const auto base = "./results/" + cell_name + "_" + get_run_timestamp() + "/" + cell_name;
+        if (!write_liberty(base + ".lef", base + ".lib")) return 1;
     }
+    return 0;
 }

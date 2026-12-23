@@ -30,7 +30,7 @@ per depth from the access measurement (replica timing) -- the true clk->Q arc.
     uv run python scripts/characterize_read.py --depths 16,32,64,128,256
     # REAL ASAP7 TT access, Xyce:
     uv run python scripts/characterize_read.py --simulator xyce --real-device \
-        --models /home/jeff/iv4/repos/OpenFinRAM/tech/models/hspice/7nm_TT.pm
+        --models tech/models/hspice/7nm_TT.pm
     # REAL ASAP7 TT true clk->Q (through the sense amp):
     uv run python scripts/characterize_read.py --mode clkq --simulator xyce \
         --real-device --models .../7nm_TT.pm
@@ -40,6 +40,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import os
 import re
 import subprocess
 import sys
@@ -69,6 +71,8 @@ def load_parasitics_json(path: str) -> float:
         hi = float(doc["bl_wire_ff_per_cell_high"])
         ff = 0.5 * (lo + hi)
         src = f"midpoint of {lo:.5f}..{hi:.5f} fF bracket"
+    if not math.isfinite(ff) or ff <= 0:
+        raise ValueError("bitline capacitance must be positive and finite")
     print(f"parasitics JSON {path}: CBL per cell = {ff:.5f} fF ({src})")
     return ff * 1e-15
 
@@ -530,7 +534,10 @@ Vsae  SAE 0 0
         measures = ""
     else:
         title = f"* true clk->Q read (2-cycle), depth={depth}, SAE +{tsae_ps:.0f}ps"
-        sources = f"""Vclk  clk 0 PULSE(0 {VDD} 1n {sl:g}n {sl:g}n 2n 4n)
+        sources = f"""* Hold the latch low before the first read. Otherwise enabling the
+* tristate can cause a false Q rise before the sense amp has resolved.
+.ic v(n49)=0 v(n54)={VDD}
+Vclk  clk 0 PULSE(0 {VDD} 1n {sl:g}n {sl:g}n 2n 4n)
 Vbpn  blprechn 0 PULSE(0 {VDD} 1n {sl:g}n {sl:g}n 2n 4n)
 Vysel ysel 0 PULSE(0 {VDD} 1n {sl:g}n {sl:g}n 2n 4n)
 Vyseln yseln 0 PULSE({VDD} 0 1n {sl:g}n {sl:g}n 2n 4n)
@@ -575,13 +582,17 @@ def run_sim(deck: Path, sim: str, exe: str) -> str:
             [exe, "-b", str(deck)], capture_output=True, text=True, timeout=300
         )
         return proc.stdout + "\n" + proc.stderr
-    # Xyce writes measures to <deck>.mt0
-    subprocess.run([exe, str(deck)], capture_output=True, text=True, timeout=300)
+    # A failed rerun must never consume an earlier simulation's .mt0.
     mt0 = Path(str(deck) + ".mt0")
-    return mt0.read_text() if mt0.exists() else ""
+    mt0.unlink(missing_ok=True)
+    proc = subprocess.run([exe, str(deck)], capture_output=True, text=True, timeout=300)
+    if proc.returncode or not mt0.is_file():
+        raise RuntimeError(f"Xyce failed on {deck} (exit {proc.returncode}): "
+                           + (proc.stdout + proc.stderr)[-1200:])
+    return mt0.read_text()
 
 
-XYCE_DEFAULT = "/home/jeff/iv4/local/xyce-14.4/bin/Xyce"
+XYCE_DEFAULT = os.environ.get("XYCE", "Xyce")
 
 # Table III stimulus conditions (MOST report): input slew 0.04 ns,
 # output load 0.04608 pF.
@@ -604,9 +615,13 @@ def prep_models(models: Path | None, simulator: str, workdir: Path) -> tuple[str
     if simulator == "xyce":
         # ASAP7 ships HSPICE level 72; Xyce BSIM-CMG is level 110.
         adapted = workdir / f"{models.stem}_xyce.pm"
-        adapted.write_text(models.read_text().replace("level = 72", "level = 110"))
+        card, count = re.subn(r"\blevel\s*=\s*72\b", "level = 110",
+                              models.read_text(), flags=re.I)
+        if not count:
+            raise ValueError(f"{models} has no level 72 ASAP7 device models")
+        adapted.write_text(card)
         return (
-            f".include {adapted}",
+            f'.include "{adapted.resolve()}"',
             f"{models.name} -> Xyce BSIM-CMG L110 (real ASAP7)",
         )
     return f".include {models}", f"{models.name} (real device card)"
@@ -614,13 +629,20 @@ def prep_models(models: Path | None, simulator: str, workdir: Path) -> tuple[str
 
 def parse_measure(log: str, name: str) -> float | None:
     # ngspice: "t_access = 1.234560e-10"; Xyce: "T_ACCESS = 1.23e-10"
-    m = re.search(rf"{name}\s*=\s*([0-9.eE+\-]+)", log, re.I)
+    m = re.search(rf"^\s*{re.escape(name)}\s*=\s*([0-9.eE+\-]+)(?=\s|$)", log, re.I | re.M)
     if not m:
         return None
     try:
-        return float(m.group(1))
+        value = float(m.group(1))
+        return value if math.isfinite(value) else None
     except ValueError:
         return None
+
+
+def replica_delay_ps(t_access_s: float | None) -> float:
+    if t_access_s is None or t_access_s <= 0:
+        raise ValueError("bitline failed to develop a sense margin")
+    return 1e12 * t_access_s + 85  # modeled guard in ps
 
 
 def run_table3(
@@ -672,7 +694,7 @@ def run_table3(
         adeck.write_text(gen_deck(w, models_inc, True, "xyce"))
         alog = run_sim(adeck, "xyce", exe)
         t_acc = parse_measure(alog, "t_access")
-        sae_ps = (t_acc * 1e12) + 85 if t_acc else 150.0
+        sae_ps = replica_delay_ps(t_acc)
 
         deck = args.workdir / f"table3_d{w}.sp"
         deck.write_text(
@@ -740,100 +762,91 @@ SWEEP_SLEWS_NS = [0.01, 0.05, 0.227]
 SWEEP_LOADS_PF = [0.005, 0.04608, 0.5]
 
 
-def run_sweep(
-    args, depths_arg: str, models_inc: str, model_desc: str, exe: str
-) -> int:
-    """P2: clk->Q rise/fall and Q output transitions as true 2-D tables over
-    an input-slew x output-load grid (Liberty index_1 x index_2 convention),
-    through the same real read path as table3/clkq. Emits one
-    characterization-JSON-compatible file per depth."""
-    if args.simulator != "xyce" or not args.real_device:
-        print("sweep requires --simulator xyce --real-device")
+def read_sample_ns(log: str, deck: Path) -> dict[str, float]:
+    """Reject failed, wrong-polarity and out-of-window transient measurements."""
+    def get(name: str) -> float:
+        value = parse_measure(log, name)
+        if value is None:
+            raise ValueError(f"{deck}: missing or invalid {name}")
+        return value
+
+    if not (0.8 * VDD < get("q_hi") < 1.2 * VDD and
+            -0.2 * VDD < get("q_lo") < 0.2 * VDD):
+        raise ValueError(f"{deck}: output did not resolve high then low")
+    rise, fall = get("t_cell_rise"), get("t_cell_fall")
+    r10, r90 = get("t_qr_lo"), get("t_qr_hi")
+    f90, f10 = get("t_qf_hi"), get("t_qf_lo")
+    if not (0 < rise < 3e-9 and 0 < fall < 3e-9 and
+            1e-9 <= r10 < r90 < 4.5e-9 and 5e-9 <= f90 < f10 < 7.5e-9):
+        raise ValueError(f"{deck}: missing or unexpected read transition")
+    return {
+        "cell_rise": rise * 1e9, "cell_fall": fall * 1e9,
+        "rise_transition": (r90 - r10) * 1e9,
+        "fall_transition": (f10 - f90) * 1e9,
+    }
+
+
+def sweep_document(depth: int, models_inc: str, model_desc: str, exe: str,
+                   workdir: Path, temperature: float) -> dict:
+    """Measure a representative read column. All Liberty tables use ns and pF."""
+    if depth < 2 or not math.isfinite(temperature) or temperature <= -273.15:
+        raise ValueError("invalid column depth or temperature")
+    models_inc += f"\n.temp {temperature:g}"
+    access = workdir / f"read_d{depth}.sp"
+    access.write_text(gen_deck(depth, models_inc, True, "xyce"))
+    t_acc = parse_measure(run_sim(access, "xyce", exe), "t_access")
+    sae_ps = replica_delay_ps(t_acc)
+
+    tables = {name: [] for name in
+              ("cell_rise", "cell_fall", "rise_transition", "fall_transition")}
+    for i, slew in enumerate(SWEEP_SLEWS_NS):
+        for matrix in tables.values():
+            matrix.append([])
+        for j, load in enumerate(SWEEP_LOADS_PF):
+            deck = workdir / f"sweep_d{depth}_s{i}_l{j}.sp"
+            # SPICE PULSE specifies a full ramp. Liberty specifies 10–90%.
+            deck.write_text(gen_clkq_deck(
+                depth, sae_ps, models_inc, slew_s=slew * 1e-9 / 0.8,
+                cq_f=load * 1e-12, table3=True))
+            point = read_sample_ns(run_sim(deck, "xyce", exe), deck)
+            for name, value in point.items():
+                tables[name][i].append(value)
+
+    pvt = f"{model_desc}, {VDD:g} V, {temperature:g} C"
+    return {
+        "schema": "openfinram-characterization-1",
+        "source": f"Xyce read-column transient sweep, {pvt}",
+        "comment": (
+            f"MEASURED XYCE SWEEP (read column only, {depth} cells, {pvt}). "
+            "Ideal wordline, estimated bitline load and replica timing. "
+            "Other arcs, minimum period and pin caps estimated. Power unmodeled."
+        ),
+        "column": {"depth": depth, "bitline_ff_per_cell": CBL_PER_CELL_F * 1e15,
+                   "sense_margin_v": SENSE_MARGIN, "sae_ps": sae_ps,
+                   "guard_ps": 85},
+        "operating_conditions": {"voltage": VDD, "temperature": temperature},
+        "slew_lower_pct": 10,
+        "slew_upper_pct": 90,
+        "timing": {"delay": {"index_1": SWEEP_SLEWS_NS,
+                             "index_2": SWEEP_LOADS_PF, **tables}},
+    }
+
+
+def run_sweep(args, depths_arg: str, models_inc: str, model_desc: str, exe: str) -> int:
+    if args.simulator != "xyce" or not args.real_device or args.models is None:
+        print("sweep requires --simulator xyce --real-device --models <ASAP7 card>")
         return 1
-
-    import json
-
-    depths = [int(x) for x in depths_arg.split(",")]
-    print(f"clk->Q sweep | sim=xyce | model={model_desc} | "
-          f"slews {SWEEP_SLEWS_NS} ns x loads {SWEEP_LOADS_PF} pF")
-
-    had_fail = False
-    for w in depths:
-        adeck = args.workdir / f"read_d{w}.sp"
-        adeck.write_text(gen_deck(w, models_inc, True, "xyce"))
-        alog = run_sim(adeck, "xyce", exe)
-        t_acc = parse_measure(alog, "t_access")
-        sae_ps = (t_acc * 1e12) + 85 if t_acc else 150.0
-
-        cell_rise = [[None] * len(SWEEP_LOADS_PF) for _ in SWEEP_SLEWS_NS]
-        cell_fall = [[None] * len(SWEEP_LOADS_PF) for _ in SWEEP_SLEWS_NS]
-        rise_tr = [None] * len(SWEEP_LOADS_PF)
-        fall_tr = [None] * len(SWEEP_LOADS_PF)
-
-        for i, sl_ns in enumerate(SWEEP_SLEWS_NS):
-            for j, cq_pf in enumerate(SWEEP_LOADS_PF):
-                deck = args.workdir / f"sweep_d{w}_s{i}_l{j}.sp"
-                deck.write_text(gen_clkq_deck(
-                    w, sae_ps, models_inc,
-                    slew_s=sl_ns * 1e-9, cq_f=cq_pf * 1e-12, table3=True))
-                log = run_sim(deck, "xyce", exe)
-                g = lambda n: parse_measure(log, n)  # noqa: E731
-                q_hi = g("q_hi")
-                if q_hi is None or q_hi <= 0.6:
-                    had_fail = True
-                    print(f"  d{w} slew={sl_ns} load={cq_pf}: SANITY FAIL")
-                    continue
-                # .measure values are seconds; the schema carries ns.
-                cell_rise[i][j] = g("t_cell_rise") * 1e9
-                cell_fall[i][j] = g("t_cell_fall") * 1e9
-                if i == len(SWEEP_SLEWS_NS) // 2:  # transitions vs load at mid slew
-                    qr10, qr90 = g("t_qr_lo"), g("t_qr_hi")
-                    qf90, qf10 = g("t_qf_hi"), g("t_qf_lo")
-                    if None not in (qr10, qr90):
-                        rise_tr[j] = abs(qr90 - qr10) * 1e9
-                    if None not in (qf90, qf10):
-                        fall_tr[j] = abs(qf10 - qf90) * 1e9
-
-        doc = {
-            "schema": "openfinram-characterization-1",
-            "source": (
-                f"xyce transient sweep, real ASAP7 BSIM-CMG, TT 0.70V 25C; "
-                f"{w}-word bitline depth; replica-timed SAE; "
-                "transitions measured at mid-slew vs load"
-            ),
-            "comment": (
-                f"MEASURED XYCE SWEEP ({len(SWEEP_SLEWS_NS)}x"
-                f"{len(SWEEP_LOADS_PF)} grid, depth={w})"
-            ),
-            "operating_conditions": {
-                "voltage": round(VDD, 3),
-                "temperature": 25,
-            },
-            "timing": {
-                "delay": {
-                    "index_1": SWEEP_SLEWS_NS,
-                    "index_2": SWEEP_LOADS_PF,
-                    "cell_rise": cell_rise,
-                    "cell_fall": cell_fall,
-                    "rise_transition": rise_tr,
-                    "fall_transition": fall_tr,
-                }
-            },
-        }
+    for depth in map(int, depths_arg.split(",")):
+        doc = sweep_document(depth, models_inc, model_desc, exe, args.workdir,
+                             args.temperature)
         vdd_tag = f"_{int(round(VDD * 100)):03d}" if abs(VDD - 0.7) > 1e-6 else ""
-        out = args.workdir / f"sweep_d{w}{vdd_tag}.json"
-        doc["source"] += f"; VDD {VDD:.2f} V"
-        out.write_text(json.dumps(doc, indent=2) + "\n")
-        print(f"  d{w}: wrote {out}")
-        for i, sl in enumerate(SWEEP_SLEWS_NS):
-            row = " ".join(
-                f"{cell_rise[i][j]*1e3:6.1f}" if cell_rise[i][j] is not None else "  fail"
-                for j in range(len(SWEEP_LOADS_PF)))
-            print(f"    slew {sl:5.3f} ns -> cell_rise [ps]: {row}")
-
-    return 1 if had_fail else 0
-
-
+        out = args.workdir / f"sweep_d{depth}{vdd_tag}.json"
+        out.write_text(json.dumps(doc, indent=2, allow_nan=False) + "\n")
+        print(f"{doc['source']}, d{depth}: wrote {out}")
+        for slew, row in zip(SWEEP_SLEWS_NS, doc["timing"]["delay"]["cell_rise"]):
+            print(f"  slew {slew:g} ns -> cell_rise [ps]:",
+                  " ".join(f"{value * 1e3:6.1f}" for value in row))
+    return 0
 
 
 def run_power(args, depths_arg: str, models_inc: str, model_desc: str, exe: str) -> int:
@@ -864,7 +877,7 @@ def run_power(args, depths_arg: str, models_inc: str, model_desc: str, exe: str)
     adeck = args.workdir / f"read_d{depth}.sp"
     adeck.write_text(gen_deck(depth, models_inc, True, "xyce"))
     t_acc = parse_measure(run_sim(adeck, "xyce", exe), "t_access")
-    sae_ps = (t_acc * 1e12) + 85 if t_acc else 150.0
+    sae_ps = replica_delay_ps(t_acc)
 
     # (1) standby: the read column with every control idle.
     ldeck = args.workdir / "power_leak.sp"
@@ -971,6 +984,8 @@ def main(argv: list[str]) -> int:
         help=f"simulator executable (default: ngspice, or {XYCE_DEFAULT} for xyce)",
     )
     ap.add_argument("--workdir", type=Path, default=Path("/tmp/ofr_charread"))
+    ap.add_argument("--temperature", type=float, default=25.0,
+                    help="Xyce sweep temperature in degrees Celsius")
     ap.add_argument(
         "--vdd",
         type=float,
@@ -1081,7 +1096,7 @@ def main(argv: list[str]) -> int:
             )
         else:
             # replica timing: fire SAE after BL develops the sense margin + guard
-            sae_ps = (t_acc * 1e12) + 85 if t_acc else 150.0
+            sae_ps = replica_delay_ps(t_acc)
             qdeck = args.workdir / f"clkq_d{d}.sp"
             qdeck.write_text(gen_clkq_deck(d, sae_ps, models_inc))
             qlog = run_sim(qdeck, args.simulator, exe)

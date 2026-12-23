@@ -1,12 +1,57 @@
 #include "openroad_manager.hpp"
 
 #include <cmath>
+#include <cerrno>
 #include <cstdlib>
 #include <fstream>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include "plog/Log.h"
 #include "openroad_tcl_generator.hpp"
 #include "utils.hpp"
+
+namespace {
+// Use the routed netlist, including CTS and repair cells. The converter
+// already emits positional CDL and explicit power pins, so the commercial
+// postprocessor must not run a second time.
+bool write_controller_spice(const std::string& verilog, const std::string& cdl,
+                            const std::string& output) {
+    const std::string exe = get_executable_directory();
+    const std::string script = "scripts/controller_to_spice.py";
+    for (const auto& path : {join_path(get_current_dir_name(), script),
+                             join_path(exe, script),
+                             join_path(exe, "../" + script),
+                             join_path(exe, "../share/OpenFinRAM/" + script)}) {
+        if (!file_exists(path)) continue;
+        LOGI << "Converting routed controller with Yosys and " << cdl;
+        const auto pid = fork();
+        if (pid < 0) {
+            LOGE << "Could not start controller SPICE conversion";
+            return false;
+        }
+        if (pid == 0) {
+            execlp("python3", "python3", path.c_str(), "--verilog", verilog.c_str(),
+                   "--cdl", cdl.c_str(), "--output", output.c_str(), static_cast<char*>(nullptr));
+            _exit(127);
+        }
+        int status = 0;
+        pid_t result;
+        do {
+            result = waitpid(pid, &status, 0);
+        } while (result < 0 && errno == EINTR);
+        struct stat st {};
+        if (result != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0 ||
+            stat(output.c_str(), &st) != 0 || st.st_size == 0) {
+            LOGE << "Controller SPICE conversion failed. Check Python 3, Yosys and the CDL library.";
+            return false;
+        }
+        return true;
+    }
+    LOGE << "Cannot find " << script;
+    return false;
+}
+}  // namespace
 
 OpenRoadManager::OpenRoadManager(const MainCliOptions& cli_options)
     : cli_options_(cli_options) {}
@@ -156,13 +201,5 @@ bool OpenRoadManager::run_openroad_flow() {
     if (!file_exists(cdl_path)) {
         cdl_path = join_path(get_executable_directory(), "tech/cdl/asap7sc7p5t_28_R.cdl");
     }
-    if (!gen.run_v2lvs(work_dir, "netlist_for_lvs.v", "netlist_for_lvs.sp", cdl_path)) {
-        LOGE << "v2lvs (OpenROAD) failed";
-        return false;
-    }
-    if (!gen.post_process_netlist(work_dir, "netlist_for_lvs.sp", cdl_path)) {
-        LOGE << "Post-process (OpenROAD) failed";
-        return false;
-    }
-    return true;
+    return write_controller_spice(v_path, cdl_path, join_path(work_dir, "netlist_for_lvs.sp"));
 }

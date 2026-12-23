@@ -10,6 +10,11 @@
 #include "layermap.hpp"
 #include "utils.hpp"
 #include "filler_generator.hpp"
+#include "macro_power.hpp"
+
+// The 1x ASAP7 SRAM and controller grids meet after 2.5 fin pitches.
+// Use the same separation for macro placement and control-wire endpoints.
+static constexpr double ARRAY_CTRL_GAP = 0.0675;
 
 LayoutGenerator::LayoutGenerator(const MainCliOptions& options, const OpenFinRAM::LayerMap& layer_map) : cli_options_(options), layer_map_(layer_map) {}
 
@@ -1906,12 +1911,11 @@ bool LayoutGenerator::add_ctrl_decode_gate_fin_wrappers() {
             LOGI << "Top and bottom fin rows created successfully";
         }
 
-        // Full-layer dummy-bitcell fill at the array-facing boundary (well /
-        // implant / active / fin continuity that bare fin rows can't provide).
-        // Mirrors the academic ctrl_decode_32's dummy_vertical rows. Tiled at
-        // the array column pitch (2 * bitcell_width); alignment to the array
-        // column grid should be spot-checked in KLayout (offset via the row y).
-        if (sram_cells_.dummy_vertical != nullptr) {
+        // The OpenROAD gap already has the three fin rows above. A second
+        // row of full dummy devices is over 0.3 um tall and would overlap
+        // both adjacent arrays, including their active and contact layers.
+        // Retain the legacy wrapper for the commercial flow.
+        if (!openroad_mode && sram_cells_.dummy_vertical != nullptr) {
             add_cell_with_deps(ctrl_decode_gds, sram_cells_.dummy_vertical);
             gdstk::Vec2 dmin, dmax;
             sram_cells_.dummy_vertical->bounding_box(dmin, dmax);
@@ -1945,7 +1949,9 @@ bool LayoutGenerator::add_ctrl_decode_gate_fin_wrappers() {
 }
 
 bool LayoutGenerator::create_and_add_sram_filler_cells() {
-    uint64_t test_num_bits = cli_options_.num_data_bits / 2;
+    // The cap spans the row of bitcells placed along X in create_sram_column.
+    // The data width controls stacking along Y.
+    const uint64_t test_num_bits = cli_options_.num_wls;
 
     LOGI << "========================================================================";
     LOGI << "Creating SRAM Filler Cells (Top and Bottom)";
@@ -1988,7 +1994,7 @@ bool LayoutGenerator::create_and_add_sram_filler_cells() {
         filler_config.is_top = false;
         gdstk::Cell* filler_bottom = OpenFinRAM::create_filler_bottom(filler_lib, filler_config, layer_map_);
 
-        if (filler_top != nullptr || filler_bottom != nullptr) {
+        if (filler_top != nullptr && filler_bottom != nullptr) {
             OpenFinRAM::add_filler_cells_to_library(ctrl_decode_gds, filler_top, filler_bottom, filler_lib);
 
             LOGI << "========================================================================";
@@ -1997,7 +2003,8 @@ bool LayoutGenerator::create_and_add_sram_filler_cells() {
             if (filler_bottom) LOGI << "  - " << filler_bottom->name;
             LOGI << "========================================================================";
         } else {
-            LOGW << "Failed to create filler cells";
+            LOGE << "Failed to create filler cells";
+            return false;
         }
     } else {
         LOGW << "Failed to load filler cells from library";
@@ -2081,13 +2088,13 @@ bool LayoutGenerator::run_sram_gds_integration_and_writeback() {
             ctrl_filler_cell = ctrl_decode_gds.get_cell("ctrl_decode_with_filler");
             
             // 取得 filler_top 和 filler_bottom 的尺寸
-            // 名稱格式: FILLER_{num_data_bits}x2_top/bottom
+            // Match the horizontal bitcell count in create_and_add_sram_filler_cells.
             char filler_top_name[128];
             char filler_bottom_name[128];
             snprintf(filler_top_name, sizeof(filler_top_name), "FILLER_%lux%lu_top", 
-                        (unsigned long)(num_data_bits), 2UL);
+                        (unsigned long)(2 * num_wls), 2UL);
             snprintf(filler_bottom_name, sizeof(filler_bottom_name), "FILLER_%lux%lu_bottom", 
-                        (unsigned long)(num_data_bits), 2UL);
+                        (unsigned long)(2 * num_wls), 2UL);
             
             LOGI << "Looking for filler cells:";
             LOGI << "  Top: " << filler_top_name;
@@ -2196,6 +2203,7 @@ bool LayoutGenerator::run_sram_gds_integration_and_writeback() {
                 LOGI << "Creating integrated SRAM cell: " << sram_cell_name;
                 gdstk::Cell* sram_cell = (gdstk::Cell*)gdstk::allocate_clear(sizeof(gdstk::Cell));
                 sram_cell->init(sram_cell_name);
+                std::vector<OpenFinRAM::ArrayRail> array_rails;
                 
                 // 計算每個 component 的 Y 位置和最大寬度
                 double y_offset = 0.0;
@@ -2224,7 +2232,7 @@ bool LayoutGenerator::run_sram_gds_integration_and_writeback() {
                 bottom_ref->magnification = 1.0;
                 sram_cell->reference_array.append(bottom_ref);
                 
-                y_offset += stacked_size.height + 0.0675;
+                y_offset += stacked_size.height + ARRAY_CTRL_GAP;
                 max_width = std::max(max_width, stacked_size.width + 0.054);
                 
                 // 3. 中間：ctrl_decode_with_filler
@@ -2245,11 +2253,11 @@ bool LayoutGenerator::run_sram_gds_integration_and_writeback() {
                 LOGI << "Adding top stacked_colgrp at y=" << y_offset;
                 gdstk::Reference* top_ref = (gdstk::Reference*)gdstk::allocate_clear(sizeof(gdstk::Reference));
                 top_ref->init(stacked_colgrp_copy);
-                top_ref->origin = {-0.054, y_offset + 0.0675};
+                top_ref->origin = {-0.054, y_offset + ARRAY_CTRL_GAP};
                 top_ref->magnification = 1.0;
                 sram_cell->reference_array.append(top_ref);
                 
-                y_offset += stacked_size.height + 0.0675 - 0.027;
+                y_offset += stacked_size.height + ARRAY_CTRL_GAP - 0.027;
                 
                 // 5. 頂部：filler_top
                 if (filler_top_cell != nullptr && filler_top_size.valid) {
@@ -2326,7 +2334,9 @@ bool LayoutGenerator::run_sram_gds_integration_and_writeback() {
                     }
                     
                     // 添加 VDD pin
-                    if (fixed_pins[0].found) {
+                    if (cli_options_.use_openroad) {
+                        // M5 supply labels follow the DEF straps after assembly.
+                    } else if (fixed_pins[0].found) {
                         gdstk::Label* vdd_pin = (gdstk::Label*)gdstk::allocate_clear(sizeof(gdstk::Label));
                         vdd_pin->init("vdd");
                         vdd_pin->origin = {fixed_pins[0].x, fixed_pins[0].y};
@@ -2346,7 +2356,9 @@ bool LayoutGenerator::run_sram_gds_integration_and_writeback() {
                     }
                     
                     // 添加 VSS pin
-                    if (fixed_pins[1].found) {
+                    if (cli_options_.use_openroad) {
+                        // See VDD above.
+                    } else if (fixed_pins[1].found) {
                         gdstk::Label* vss_pin = (gdstk::Label*)gdstk::allocate_clear(sizeof(gdstk::Label));
                         vss_pin->init("vss");
                         vss_pin->origin = {fixed_pins[1].x, fixed_pins[1].y};
@@ -2495,9 +2507,9 @@ bool LayoutGenerator::run_sram_gds_integration_and_writeback() {
                     double bottom_stacked_y_start = (filler_bottom_cell != nullptr && filler_bottom_size.valid) 
                                                     ? (filler_bottom_size.height - 0.054) : 0.0;
                     double bottom_stacked_y_end = bottom_stacked_y_start + stacked_size.height;
-                    double ctrl_y_start = bottom_stacked_y_end + 0.0675;
+                    double ctrl_y_start = bottom_stacked_y_end + ARRAY_CTRL_GAP;
                     double ctrl_y_end = ctrl_y_start + ctrl_filler_size.height;
-                    double top_stacked_y_start = ctrl_y_end + 0.0675;
+                    double top_stacked_y_start = ctrl_y_end + ARRAY_CTRL_GAP;
                     
                     LOGI << "    Y boundaries: bottom=[" << bottom_stacked_y_start << "," << bottom_stacked_y_end 
                             << "], ctrl=[" << ctrl_y_start << "," << ctrl_y_end 
@@ -3003,6 +3015,7 @@ bool LayoutGenerator::run_sram_gds_integration_and_writeback() {
                                         m4_rect->point_array.extend({.capacity = 0, .count = 4, .items = points});
                                         m4_rect->tag = gdstk::make_tag(m4_drawing_layer->layer_number, m4_drawing_layer->datatype);
                                         sram_cell->polygon_array.append(m4_rect);
+                                        array_rails.push_back({net_name, (track.y_bottom + track.y_top) / 2});
                                         LOGD << "    Added M4 (" << net_name << ") at y=[" << track.y_bottom << ", " << track.y_top
                                                 << "] x=[" << sram_x_left << ", " << sram_x_right << "]";
                                     } else {
@@ -3413,6 +3426,11 @@ bool LayoutGenerator::run_sram_gds_integration_and_writeback() {
                 }
                 
                 // 將 SRAM cell 加入 library
+                if (cli_options_.use_openroad && !OpenFinRAM::connect_macro_power(
+                        *sram_cell, sram_size, array_rails,
+                        "tmp/openroad_" + get_run_timestamp() + "/ctrl_decode.def")) {
+                    return false;
+                }
                 ctrl_decode_gds.cell_array.append(sram_cell);
                 
                 LOGI << "========================================================================";

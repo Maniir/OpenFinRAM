@@ -119,7 +119,7 @@ gdstk::Cell* create_filler_blank_colgrp(
     // Create Gate polygons (vertical lines across the full height)
     // BOUNDARY starts at (0, 0), so gates also start from y=0
     for (uint64_t i = 0; i < num_gates; i++) {
-        double gate_x_start = i * gate_pitch;
+        double gate_x_start = i * gate_pitch + gate_spacing / 2;
         double gate_x_end = gate_x_start + gate_width;
         
         if (gate_x_end > width) {
@@ -141,7 +141,7 @@ gdstk::Cell* create_filler_blank_colgrp(
     
     // Create Fin polygons (horizontal lines)
     for (uint64_t i = 0; i < num_fins; i++) {
-        double fin_y_start = i * fin_spacing;
+        double fin_y_start = i * fin_spacing + (fin_spacing - fin_height) / 2;
         double fin_y_end = fin_y_start + fin_height;
         
         if (fin_y_end > height) break;
@@ -176,6 +176,40 @@ gdstk::Cell* create_filler_blank_colgrp(
     return cell;
 }
 
+// Both sides are mirrored about the center of the controller. The supplied
+// FILLER_BLANK_COLGRP_TOPnBOT is a fixed-width example (33 sites). Tile its
+// 54 nm base cell between the actual tap positions for the selected geometry.
+static bool fill_center(gdstk::Cell* row, const FillerCellLibrary& lib,
+                        const FillerConfig& config, const LayerMap& layer_map,
+                        double left, double bottom) {
+    const double width = config.ctrl_decode_width - 2 * left;
+    if (width < -1e-9) {
+        LOGE << "Filler tap rows overlap by " << -width << " um";
+        return false;
+    }
+    if (width < 1e-9) return true;
+    auto* tile = lib.filler_blank_srambank;
+    if (!tile) {
+        // The bank tile is optional in older libraries.
+        tile = create_filler_blank_colgrp("FILLER_BLANK_CENTER", width, 0.297, layer_map);
+    }
+    const auto boundary = get_boundary_info(tile, layer_map);
+    if (!boundary.valid || boundary.width <= 0.0) return false;
+    const auto count = std::llround(width / boundary.width);
+    if (std::abs(count * boundary.width - width) > 1e-9) {
+        LOGE << "Cannot fill " << width << " um on a " << boundary.width << " um pitch";
+        return false;
+    }
+    for (long long i = 0; i < count; ++i) {
+        auto* ref = (gdstk::Reference*)gdstk::allocate_clear(sizeof(gdstk::Reference));
+        ref->init(tile);
+        ref->origin = {left + i * boundary.width - boundary.min.x, bottom - boundary.min.y};
+        ref->magnification = 1.0;
+        row->reference_array.append(ref);
+    }
+    return true;
+}
+
 // ============================================================================
 // Create top filler row
 // ============================================================================
@@ -201,10 +235,6 @@ gdstk::Cell* create_filler_top(
     BoundaryInfo dummy_corner_lr_bnd;
     if (lib.dummy_corner_lr) {
         dummy_corner_lr_bnd = get_boundary_info(lib.dummy_corner_lr, layer_map);
-    }
-    BoundaryInfo filler_srambank_bnd;
-    if (lib.filler_blank_srambank) {
-        filler_srambank_bnd = get_boundary_info(lib.filler_blank_srambank, layer_map);
     }
     
     LOGI << "  FILLER_BLANK_6t122 BOUNDARY: min=(" << filler_blank_bnd.min.x << "," << filler_blank_bnd.min.y 
@@ -337,70 +367,7 @@ gdstk::Cell* create_filler_top(
     // ========================================================================
     // 6. Center FILLER_BLANK_COLGRP (width = ctrl_decode_with_filler - side components)
     // ========================================================================
-    // Calculate side components width (one side):
-    // 2x FILLER_BLANK + 1x dummy_corner_v2_lr + test_num_bits*2 dummy_vertical + 1x dummy_corner_lr + 1x tapcell + 1x filler_blank_srambank
-    double side_width = 2 * filler_blank_bnd.width 
-                       + dummy_corner_bnd.width 
-                       + config.test_num_bits * 2 * dummy_vertical_bnd.width
-                       + (lib.dummy_corner_lr ? dummy_corner_lr_bnd.width : 0.0)
-                       + tapcell_bnd.width
-                       + (lib.filler_blank_srambank ? filler_srambank_bnd.width : 0.0);
-    
-    // Center filler width = total width - left side - right side
-    double center_width = config.ctrl_decode_width - 2 * side_width;
-    double center_height = dummy_corner_bnd.height;  // Match the row height
-    
-    LOGI << "  Side components width: " << side_width;
-    LOGI << "  Center filler width: " << center_width;
-    
-    if (center_width <= 0) {
-        LOGW << "  Warning: Center filler width is <= 0, ctrl_decode_width may be too small";
-        center_width = 0.001;  // Minimum width
-    }
-    
-    gdstk::Cell* center_filler = lib.filler_blank_colgrp_topnbot;
-    
-    if (center_filler == nullptr) {
-        // Create a new center filler cell with BOUNDARY at (0,0)
-        char center_name[128];
-        snprintf(center_name, sizeof(center_name), "FILLER_BLANK_COLGRP_%lux%lu",
-                 (unsigned long)(config.test_num_bits * 2), 2UL);
-        center_filler = create_filler_blank_colgrp(center_name, center_width, 
-                                                   center_height, layer_map);
-    }
-    
-    // Add left filler_blank_srambank to extend fins
-    if (lib.filler_blank_srambank != nullptr) {
-        gdstk::Reference* ref = (gdstk::Reference*)gdstk::allocate_clear(sizeof(gdstk::Reference));
-        ref->init(lib.filler_blank_srambank);
-        ref->origin = {current_x - filler_srambank_bnd.min.x, -0.0135 - 0.027 - filler_srambank_bnd.min.y};
-        ref->magnification = 1.0;
-        filler_cell->reference_array.append(ref);
-        LOGI << "  Added left filler_blank_srambank at x=" << current_x;
-        current_x += filler_srambank_bnd.width;
-    }
-    
-    if (center_filler != nullptr) {
-        gdstk::Reference* ref = (gdstk::Reference*)gdstk::allocate_clear(sizeof(gdstk::Reference));
-        ref->init(center_filler);
-        // Center filler has BOUNDARY at (0,0), so just place at current_x
-        ref->origin = {current_x, -0.0135 - 0.027};
-        ref->magnification = 1.0;
-        filler_cell->reference_array.append(ref);
-        LOGI << "  Added center filler at x=" << current_x;
-        current_x += center_width;
-    }
-    
-    // Add right filler_blank_srambank to extend fins
-    if (lib.filler_blank_srambank != nullptr) {
-        gdstk::Reference* ref = (gdstk::Reference*)gdstk::allocate_clear(sizeof(gdstk::Reference));
-        ref->init(lib.filler_blank_srambank);
-        ref->origin = {current_x - filler_srambank_bnd.min.x, -0.0135 - 0.027 - filler_srambank_bnd.min.y};
-        ref->magnification = 1.0;
-        filler_cell->reference_array.append(ref);
-        LOGI << "  Added right filler_blank_srambank at x=" << current_x;
-    }
-    // Don't advance current_x here - we'll place right side from right edge
+    if (!fill_center(filler_cell, lib, config, layer_map, current_x, -0.0405)) return nullptr;
     
     // ========================================================================
     // RIGHT SIDE: Place from right edge towards left
@@ -511,7 +478,6 @@ gdstk::Cell* create_filler_top(
     }
     
     LOGI << "  Added right tapcell, right_x=" << right_x;
-    LOGI << "  Gap between center filler and right tapcell: " << (right_x - current_x - center_width);
     
     // Update current_x to final width
     current_x = config.ctrl_decode_width;
@@ -606,10 +572,6 @@ gdstk::Cell* create_filler_bottom(
     BoundaryInfo dummy_corner_lr_bnd;
     if (lib.dummy_corner_lr) {
         dummy_corner_lr_bnd = get_boundary_info(lib.dummy_corner_lr, layer_map);
-    }
-    BoundaryInfo filler_srambank_bnd;
-    if (lib.filler_blank_srambank) {
-        filler_srambank_bnd = get_boundary_info(lib.filler_blank_srambank, layer_map);
     }
     
     // Create cell name
@@ -724,65 +686,7 @@ gdstk::Cell* create_filler_bottom(
     // ========================================================================
     // 6. Center FILLER_BLANK_COLGRP (width = ctrl_decode_with_filler - side components)
     // ========================================================================
-    // Calculate side components width (one side):
-    // 2x FILLER_BLANK + 1x dummy_corner_v2_lr + test_num_bits*2 dummy_vertical + 1x dummy_corner_lr + 1x tapcell + 1x filler_blank_srambank
-    double side_width = 2 * filler_blank_bnd.width 
-                       + dummy_corner_bnd.width 
-                       + config.test_num_bits * 2 * dummy_vertical_bnd.width
-                       + (lib.dummy_corner_lr ? dummy_corner_lr_bnd.width : 0.0)
-                       + tapcell_bnd.width
-                       + (lib.filler_blank_srambank ? filler_srambank_bnd.width : 0.0);
-    
-    // Center filler width = total width - left side - right side
-    double center_width = config.ctrl_decode_width - 2 * side_width;
-    double center_height = dummy_corner_bnd.height;
-    
-    if (center_width <= 0) {
-        LOGW << "  Warning: Center filler width is <= 0, ctrl_decode_width may be too small";
-        center_width = 0.001;  // Minimum width
-    }
-    
-    gdstk::Cell* center_filler = lib.filler_blank_colgrp_topnbot;
-    
-    if (center_filler == nullptr) {
-        char center_name[128];
-        snprintf(center_name, sizeof(center_name), "FILLER_BLANK_COLGRP_%lux%lu",
-                 (unsigned long)(config.test_num_bits * 2), 2UL);
-        center_filler = create_filler_blank_colgrp(center_name, center_width, 
-                                                   center_height, layer_map);
-    }
-    
-    // Add left filler_blank_srambank to extend fins
-    if (lib.filler_blank_srambank != nullptr) {
-        gdstk::Reference* ref = (gdstk::Reference*)gdstk::allocate_clear(sizeof(gdstk::Reference));
-        ref->init(lib.filler_blank_srambank);
-        ref->origin = {current_x - filler_srambank_bnd.min.x, base_y - filler_srambank_bnd.min.y};
-        ref->magnification = 1.0;
-        filler_cell->reference_array.append(ref);
-        LOGI << "  Added left filler_blank_srambank at x=" << current_x;
-        current_x += filler_srambank_bnd.width;
-    }
-    
-    if (center_filler != nullptr) {
-        gdstk::Reference* ref = (gdstk::Reference*)gdstk::allocate_clear(sizeof(gdstk::Reference));
-        ref->init(center_filler);
-        ref->origin = {current_x, base_y};
-        ref->magnification = 1.0;
-        filler_cell->reference_array.append(ref);
-        LOGI << "  Added center filler at x=" << current_x;
-        current_x += center_width;
-    }
-    
-    // Add right filler_blank_srambank to extend fins
-    if (lib.filler_blank_srambank != nullptr) {
-        gdstk::Reference* ref = (gdstk::Reference*)gdstk::allocate_clear(sizeof(gdstk::Reference));
-        ref->init(lib.filler_blank_srambank);
-        ref->origin = {current_x - filler_srambank_bnd.min.x, base_y - filler_srambank_bnd.min.y};
-        ref->magnification = 1.0;
-        filler_cell->reference_array.append(ref);
-        LOGI << "  Added right filler_blank_srambank at x=" << current_x;
-    }
-    // Don't advance current_x here - we'll place right side from right edge
+    if (!fill_center(filler_cell, lib, config, layer_map, current_x, base_y)) return nullptr;
     
     // ========================================================================
     // RIGHT SIDE: Place from right edge towards left
@@ -1032,7 +936,7 @@ void add_filler_cells_to_library(
     add_cell_with_deps(filler_lib.dummy_vertical_6t122_lr);
     add_cell_with_deps(filler_lib.dummy_corner_lr);
     add_cell_with_deps(filler_lib.tapcell_dummy_6t122_lr);
-    add_cell_with_deps(filler_lib.filler_blank_colgrp_topnbot);
+    // The fixed-width example would otherwise become a second GDS top.
     add_cell_with_deps(filler_lib.filler_blank_srambank);
     
     // Add filler cells

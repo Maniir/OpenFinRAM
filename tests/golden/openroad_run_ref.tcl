@@ -31,6 +31,47 @@ make_tracks M2 -x_offset 0 -y_offset 0 -x_pitch 0.036 -y_pitch 0.036
 make_tracks M3 -x_offset 0 -y_offset 0 -x_pitch 0.036 -y_pitch 0.036
 make_tracks M4 -x_offset 0 -y_offset 0 -x_pitch 0.048 -y_pitch 0.048
 make_tracks M5 -x_offset 0 -y_offset 0 -x_pitch 0.048 -y_pitch 0.048
+# Both folded arrays abut this controller. Their M3 buses cross the
+# controller vertically, with 150 nm overlap at each end. Keep the
+# entire metal fixed during power-grid generation and signal routing.
+proc array_stripe {name x0} {
+    set block [ord::get_db_block]
+    set term [$block findBTerm $name]
+    if {$term eq "NULL"} { error "Missing controller output: $name" }
+    set m3 [[ord::get_db_tech] findLayer M3]
+    set pin [odb::dbBPin_create $term]
+    $pin setPlacementStatus FIRM
+    set y1 [expr {[[$block getDieArea] yMax] + 150}]
+    odb::dbBox_create $pin $m3 $x0 -150 [expr {$x0 + 18}] $y1
+}
+proc pin_array {wls banks bank_pitch cell_pitch} {
+    # ASAP7 DBU = 1 nm. The two wordline arrays are mirrors about the
+    # controller centre. The central I/O cell is 2376 nm wide.
+    for {set bank 0} {$bank < $banks} {incr bank} {
+        set x0 [expr {$bank * $bank_pitch}]
+        set x1 [expr {$x0 + $bank_pitch - $cell_pitch}]
+        for {set i 0} {$i < $wls} {incr i} {
+            set idx [expr {$bank * $wls + $i}]
+            set dx [expr {2 * $cell_pitch + $i * $cell_pitch}]
+            array_stripe [format {wlt[%d]} $idx] [expr {$x0 + $dx - 9}]
+            array_stripe [format {wlb[%d]} $idx] [expr {$x1 - $dx - 9}]
+        }
+        # Offsets to the left edge of each 18 nm M3 rail in
+        # iocolgrp_sram_6t122_v2. The T selectors run in reverse order.
+        set io [expr {($x0 + $x1 - 2376) / 2}]
+        foreach {port x} {blprechtn 42 wrena 639 saprechn 711 sae 747 wrenan 783 oeb_out 1618 oe_out 1839 blprechbn 2316} {
+            array_stripe [format {%s[%d]} $port $bank] [expr {$io + $x}]
+        }
+        foreach {port x dx} {yseltn 222 -36 yselt 366 -36 yselb 1992 36 yselbn 2136 36} {
+            for {set i 0} {$i < 4} {incr i} {
+                set idx [expr {4 * $bank + $i}]
+                array_stripe [format {%s[%d]} $port $idx] [expr {$io + $x + $i * $dx}]
+            }
+        }
+    }
+}
+pin_array 8 4 9396 108
+set_io_pin_constraint -direction input -region right:*
 place_pins -hor_layers M4 -ver_layers M5
 
 add_global_connection -net VDD -pin_pattern {^VDD$} -power
@@ -38,6 +79,12 @@ add_global_connection -net VSS -pin_pattern {^VSS$} -ground
 global_connect
 
 set_voltage 0.7
+set_voltage_domain -name CORE -power VDD -ground VSS
+define_pdn_grid -name controller -voltage_domains CORE
+add_pdn_stripe -grid controller -layer M1 -width 0.018 -followpins
+add_pdn_stripe -grid controller -layer M5 -width 0.120 -offset 0.288 -spacing 0.168 -pitch 3.024 -starts_with POWER
+add_pdn_connect -grid controller -layers {M1 M5}
+pdngen
 tapcell -distance 14 -tapcell_master TAPCELL_ASAP7_75t_R
 
 set physical_delay_cells [get_cells -hierarchical -quiet {physical_delay_*}]
@@ -63,7 +110,7 @@ set_dont_touch $physical_delay_inputs
 estimate_parasitics -placement
 repair_timing -setup -max_utilization 90 -max_buffer_percent 20
 repair_timing -hold -max_utilization 90 -max_buffer_percent 20
-detailed_placement -incremental
+detailed_placement
 check_placement -verbose -report_file_name placement_post_cts.rpt
 
 filler_placement "FILLER_ASAP7_75t_R FILLERxp5_ASAP7_75t_R"
@@ -103,10 +150,6 @@ set hold_slack [worst_slack -min]
 if {$setup_slack < -0.001} { error "PERIPHERY_STA: setup timing violation $setup_slack ns" }
 if {$hold_slack < -0.001} { error "PERIPHERY_STA: hold timing violation $hold_slack ns" }
 puts "PERIPHERY_STA_PASS paths=[llength $final_paths] setup_slack=$setup_slack hold_slack=$hold_slack"
-
-# Expected M3 pins for stacked_colgrp (handled by LayoutGenerator):
-#   WLT[31:0] WLB[31:0] at M3 y=[-0.15,31.470]
-#   blprechtn/yseltn/yselt/wrena/saprechn/sae/wrenan etc. per col_width=9.396
 
 write_def ctrl_decode.def
 write_verilog netlist_for_lvs.v

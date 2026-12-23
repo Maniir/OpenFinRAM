@@ -5,15 +5,15 @@ This is an SRAM compiler designed for the ASAP7 PDK, leveraging the GDSII Tool K
 # Usage
 
 ```
-git clone --recursive https://github.com/shao-chien-lu/OpenFinRAM.git
-cd OpenFinRAM
+# Run in the local OpenFinRAM checkout on codex/asap7.
+git submodule update --init --recursive
 mkdir build
 cd build
 cp -r ../tech .
 cmake ..
 make
 
-./OpenFinRAM --num-wls 2 --num-data-bits 4 --num-banks 1 --single-port
+./OpenFinRAM --num-wls 2 --num-data-bits 4 --num-banks 1 --single-port --openroad
 ```
 
 ## Open-Source Flow (single-port ASAP7)
@@ -22,26 +22,50 @@ make
 ./OpenFinRAM --num-wls 2 --num-data-bits 4 --num-banks 1 --single-port --openroad
 ```
 
-Runs Yosys synthesis -> OpenROAD P&R/CTS/STA -> KLayout DEF->GDS streaming,
-then assembles the macro. Requires `yosys`, `openroad` (or `--openroad-path`),
-KLayout's Python bindings, and licensed Calibre `v2lvs` for controller SPICE
-conversion — see External Dependencies. Synthesis/APR uses open-source tools;
-SPICE conversion currently still requires this commercial dependency.
+This builds a 16-word × 4-bit macro with Yosys, OpenROAD and KLayout.
+For 2 KiB use `--num-wls 64 --num-data-bits 32 --num-banks 1`.
+The depth in words is twice the wordline count times the 4:1 column mux
+ratio for a single bank. The GDS contains two arrays split across the
+word width. The controller occupies the band between them.
 
-Notes:
-- The commercial flow remains the default when `--openroad` is omitted; dual-port falls back to it.
-- The build hard-fails on missing timing paths, setup/hold, or slew/capacitance/fanout violations.
-- Missing or failed `v2lvs` conversion is an error; placeholder SPICE is not accepted.
-- STA uses routed global parasitics at TT only — a conservative implementation target, not a characterized frequency claim. Use `scripts/characterize_read.py` for the array datapath.
+`--openroad` selects the single-port flow. It converts the final routed
+controller Verilog into a Yosys JSON netlist and orders its connections
+using the bundled RVT CDL subcircuits. Conversion errors stop the build.
+The flow skips Calibre and SiliconSmart. Invoking without `--openroad`
+still selects the original commercial flow.
+
+The results folder contains GDS, LEF, an estimated Liberty model and
+hierarchical SPICE. Keep the included subcircuits with that SPICE file,
+or use the standalone `tmp/sram_flat_<timestamp>.sp`. To install the CLI,
+technology and scripts for use with Net-Compiler, run this from the
+build directory.
+
+```sh
+cmake --install . --prefix "$HOME/.local/opt/openfinram"
+```
+
+The standalone generator reads `tech/` in the working directory. For a
+fresh run directory link it to the installed `share/OpenFinRAM/tech`.
+Use a separate working directory per simultaneous run.
+
+Controller timing uses routed global parasitics at TT. Missing timing
+paths, setup or hold failures and electrical violations stop the build.
+For read-column timing, see [Xyce and corner Liberty generation](docs/xyce_read_timing.md).
+The controller STA and read model cover different portions of the SRAM.
+The layout is experimental. KLayout DRC still finds violations, and
+transistor-level LVS remains unverified.
 
 ## Tests
 
 Run via CTest (requires `iverilog` and `yosys` in `PATH`):
 
 ```
-cmake -S . -B build && ctest --test-dir build --output-on-failure
+cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure
 ```
 
+- `tests/test_controller_to_spice.py` checks schematic cell and bus mapping.
+- `python3 tests/check_sram_spice.py tmp/sram_flat_20*.sp` checks the
+  single-port schematic hierarchy, bitcell count, driver and supply wiring.
 - `tests/run_decode_check.sh`: exhaustive RTL decode-correctness sweep of
   `ctrl_decode` (Icarus Verilog) over read/write, deselect and no-op cases.
 - `tests/run_equiv_check.sh`: post-synthesis formal equivalence (Yosys
@@ -51,7 +75,10 @@ cmake -S . -B build && ctest --test-dir build --output-on-failure
 - `python3 tests/check_macro_pins.py path/to/macro.gds path/to/macro.lef`:
   checks that generated macro pins match the LEF interface and have metal on
   their labeled layers, including routed OpenROAD M4/M5 control/address pins.
-  This geometry check does not replace connectivity LVS.
+- `python3 tests/check_array_connections.py path/to/macro.gds path/to/macro.lef`
+  checks the M1–M5 metal and vias of a single bank for opens and shorts
+  at the controller and array interfaces. This check excludes transistor
+  extraction and device matching.
 
 ## Commercial Flow (Cadence / Synopsys, default)
 
@@ -77,7 +104,7 @@ LEF export is native GDSTK and no longer needs Cadence Abstract or `tcsh`.
 | [OpenROAD](https://github.com/The-OpenROAD-Project/OpenROAD) | v2.0-15391+ (git master) | P&R, CTS, STA; pin `--openroad-path` |
 | ASAP7 platform | OpenROAD `platform/asap7` | LEF/lib/GDS/RC; pin `--platform-path` |
 | KLayout Python bindings (`pip install klayout`) | 0.29+ | DEF -> merged GDS streaming (`scripts/def_to_gds.py`) |
-| Licensed Calibre `v2lvs` | site installation | Controller Verilog -> SPICE; required even when characterization is skipped |
+| Xyce | 7.10 | Optional read-column characterization. Required for the Net-Compiler job. |
 
 **Tests (`ctest`):**
 | Tool | Tested with | Used by |

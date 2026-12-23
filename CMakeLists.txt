@@ -56,17 +56,16 @@ target_link_libraries(OpenFinRAM gdstk argparse Threads::Threads)
 
 include(GNUInstallDirs)
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/scripts")
-configure_file(
-    "${CMAKE_SOURCE_DIR}/scripts/def_to_gds.py"
-    "${CMAKE_BINARY_DIR}/scripts/def_to_gds.py"
-    COPYONLY
-)
+foreach(script def_to_gds.py controller_to_spice.py)
+    configure_file("scripts/${script}" "scripts/${script}" COPYONLY)
+endforeach()
 
 install(TARGETS OpenFinRAM RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(
-    PROGRAMS "${CMAKE_SOURCE_DIR}/scripts/def_to_gds.py"
-    DESTINATION "${CMAKE_INSTALL_DATADIR}/OpenFinRAM/scripts"
-)
+install(DIRECTORY scripts/ DESTINATION ${CMAKE_INSTALL_DATADIR}/OpenFinRAM/scripts
+        FILES_MATCHING PATTERN "*.py")
+install(FILES tests/check_macro_pins.py tests/check_sram_spice.py tests/check_array_connections.py
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/OpenFinRAM/scripts)
+install(DIRECTORY tech/ DESTINATION ${CMAKE_INSTALL_DATADIR}/OpenFinRAM/tech)
 
 # ---------------------------------------------------------------------------
 # Tests (ctest). The harness scripts cd to the repo root themselves, so they
@@ -79,6 +78,8 @@ include(CTest)
 if(BUILD_TESTING)
     add_subdirectory(third_party/googletest EXCLUDE_FROM_ALL)
     add_subdirectory(tests)
+    add_test(NAME controller_to_spice
+             COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/test_controller_to_spice.py)
 
     add_test(
         NAME decode_check

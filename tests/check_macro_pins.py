@@ -11,6 +11,33 @@ layout = kdb.Layout()
 layout.read(str(gds))
 top = layout.cell(gds.stem)
 assert top is not None, f"missing top cell {gds.stem}"
+assert len(layout.top_cells()) == 1, ("unreferenced cells", [c.name for c in layout.top_cells()])
+
+# OpenROAD keeps a half-pitch offset between the SRAM and controller fins.
+# Check the whole wrapper, including any devices added to its boundary.
+boundary = layout.find_layer(100, 0)
+assert boundary is not None, "missing ASAP7 boundary layer"
+instances = list(top.each_inst())
+arrays = sorted((i.bbox(boundary) for i in instances if i.cell.name.startswith("stacked_colgrp_")),
+                key=lambda box: box.bottom)
+wrappers = [i.bbox(boundary) for i in instances if i.cell.name == "ctrl_decode_with_filler"]
+assert len(arrays) == 2 and len(wrappers) == 1, "missing SRAM halves or controller"
+gap = round(0.0675 / layout.dbu)
+assert abs(gap * layout.dbu - 0.0675) < 1e-9, "1x SRAM gap is off the GDS grid"
+gaps = (wrappers[0].bottom - arrays[0].top, arrays[1].bottom - wrappers[0].top)
+assert gaps == (gap, gap), ("controller to array gaps in DBU", gaps)
+
+# Each mirrored outer cap must span the entire macro. A fixed-width
+# example block can produce an internal gap even with the right outline.
+caps = [i for i in instances if i.cell.name.startswith("FILLER_")]
+assert len(caps) == 2, "missing top or bottom cap"
+for cap in caps:
+    boxes = sorted((i.bbox(boundary) for i in cap.cell.each_inst()), key=lambda b: b.left)
+    assert boxes and boxes[0].left == 0, cap.cell.name
+    assert boxes[-1].right == top.bbox(boundary).width(), (cap.cell.name, "wrong span")
+    for first, second in zip(boxes, boxes[1:]):
+        assert first.right == second.left, (cap.cell.name, "gap or overlap", first, second)
+
 lef_text = lef.read_text()
 assert re.search(rf'^MACRO\s+{re.escape(top.name)}\s*$', lef_text, re.M)
 lef_pins = set(re.findall(r'^\s*PIN\s+(\S+)', lef_text, re.M))

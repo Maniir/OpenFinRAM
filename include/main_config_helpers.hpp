@@ -24,6 +24,8 @@ struct MainCliOptions {
     // Characterization JSON feeding measured values into the Liberty emitter
     // (--liberty-from). Empty keeps the pure estimated-constant model.
     std::string liberty_from_json = "";
+    std::string liberty_only_lef;
+    std::string output_lib;
     
     // Custom Push-Rule Bitcell configuration
     double bitcell_width = 0.108;
