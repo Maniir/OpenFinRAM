@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -29,6 +30,34 @@ def bitline_depth(macro: str) -> int:
     return rows // 2
 
 
+CONTROLLER_KEYS = ("sense_ps", "min_period_ns", "setup_ns", "hold_ns",
+                   "data_setup_ns", "data_hold_ns")
+
+
+def load_controller(path: Path, macro: str, corner: str) -> dict:
+    """Timing of the macro's own controller, measured on the finished macro."""
+    ctrl = json.loads(path.read_text())
+    if ctrl.get("macro") != macro or ctrl.get("corner") != corner:
+        raise ValueError(f"{path} is for {ctrl.get('macro')} {ctrl.get('corner')}")
+    for key in CONTROLLER_KEYS:
+        value = ctrl.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f"{path}: {key} must be a number")
+    if ctrl["sense_ps"] <= 0 or ctrl["min_period_ns"] <= 0:
+        raise ValueError(f"{path}: sense_ps and min_period_ns must be positive")
+    if not isinstance(ctrl.get("source"), str) or not ctrl["source"].strip():
+        raise ValueError(f"{path}: source must say how the numbers were measured")
+    return ctrl
+
+
+def flat_constraints(setup: float, hold: float) -> dict:
+    """One number for every slew: the controller is measured at one input slew."""
+    tables = {f"{kind}_{edge}": [[value] * 2] * 2
+              for kind, value in (("setup", setup), ("hold", hold))
+              for edge in ("rise", "fall")}
+    return {"index_1": [0.009, 0.227], "index_2": [0.009, 0.227], **tables}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--macro", required=True, help="e.g. sram_x128x32x1")
@@ -40,10 +69,14 @@ def main() -> None:
                         help="Xyce binary (default $XYCE or Xyce on PATH)")
     parser.add_argument("--parasitics-json", type=Path,
                         help="override estimated 0.06 fF/cell bitline load")
+    parser.add_argument("--controller", type=Path,
+                        help="JSON with the finished macro's sense time, setup, hold and "
+                             "shortest cycle (see docs/xyce_read_timing.md)")
     args = parser.parse_args()
     depth = bitline_depth(args.macro)
     if args.output.exists():
         parser.error(f"refusing to overwrite {args.output}")
+    controller = load_controller(args.controller, args.macro, args.corner) if args.controller else None
     card = (Path(__file__).resolve().parents[1] / "tech" / "models" / "hspice" /
             f"7nm_{args.corner}.pm")
     read.VDD, temp = CORNERS[args.corner]
@@ -55,11 +88,23 @@ def main() -> None:
         if args.workdir:
             work.mkdir(parents=True)
         include, desc = read.prep_models(card, "xyce", work)
-        doc = read.sweep_document(depth, include, desc, args.sim_exe, work, temp)
+        doc = read.sweep_document(depth, include, desc, args.sim_exe, work, temp,
+                                  controller["sense_ps"] if controller else None)
 
     doc["macro"] = args.macro
     doc["corner"] = args.corner
     doc["model_sha256"] = hashlib.sha256(card.read_bytes()).hexdigest()
+    if controller:
+        doc["comment"] = (
+            f"MEASURED XYCE SWEEP of a read column ({depth} cells, {doc['source'].split(', ', 1)[1]}) "
+            f"with the sense enable at the controller's {controller['sense_ps']:g} ps. "
+            f"Setup, hold and minimum period: {controller['source']} "
+            "Pin caps estimated. Power unmodeled.")
+        doc["controller"] = controller
+        doc["clock_min_period"] = controller["min_period_ns"]
+        doc["timing"]["constraints"] = flat_constraints(controller["setup_ns"], controller["hold_ns"])
+        doc["timing"]["data_constraints"] = flat_constraints(
+            controller["data_setup_ns"], controller["data_hold_ns"])
     doc["comment"] = f"{args.macro} {args.corner}. " + doc["comment"]
     doc["column"]["load_source"] = (
         args.parasitics_json.name if args.parasitics_json else "estimated")

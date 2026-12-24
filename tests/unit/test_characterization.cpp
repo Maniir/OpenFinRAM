@@ -124,6 +124,39 @@ TEST(LibertyEstimator, DefaultCornerKeepsHistoricalName) {
     EXPECT_NE(lib.find("default_operating_conditions : PVT_0P7V_25C;"), std::string::npos);
 }
 
+namespace {
+// The hold values of one input: its first hold_rising table.
+std::string hold_values(const std::string& lib, const std::string& pin) {
+    size_t at = lib.find(pin);
+    if (at != std::string::npos) at = lib.find("timing_type : hold_rising;", at);
+    if (at != std::string::npos) at = lib.find("values (", at);
+    return at == std::string::npos ? "" : lib.substr(at, lib.find(");", at) - at);
+}
+std::string constraint_block(const std::string& setup, const std::string& hold) {
+    const std::string s = "[[" + setup + "]]", h = "[[" + hold + "]]";
+    return R"j({"index_1": [0.01], "index_2": [0.01], "setup_rise": )j" + s +
+           R"j(, "setup_fall": )j" + s + R"j(, "hold_rise": )j" + h +
+           R"j(, "hold_fall": )j" + h + "}";
+}
+}  // namespace
+
+TEST(LibertyEstimator, DataInputHasItsOwnHold) {
+    // D is latched by the write pulse, long after the registers took the address.
+    const std::string delay =
+        R"j("delay": {"index_1": [0.01], "index_2": [0.01], "cell_rise": [[0.5]],
+            "cell_fall": [[0.5]], "rise_transition": [0.01], "fall_transition": [0.01]})j";
+    const std::string head = std::string("{") + kSchema + R"j(, "timing": {)j" + delay +
+        R"j(, "constraints": )j" + constraint_block("0.14", "-0.08");
+    const std::string both = emit_lib("data_hold",
+        head + R"j(, "data_constraints": )j" + constraint_block("0.02", "0.37") + "}}");
+    EXPECT_NE(hold_values(both, "bus (A)").find("-0.08"), std::string::npos);
+    EXPECT_NE(hold_values(both, "bus (D)").find("0.37"), std::string::npos);
+    // Without a measurement D must not inherit the registered pins' numbers.
+    const std::string only = emit_lib("data_hold_default", head + "}}");
+    EXPECT_NE(hold_values(only, "bus (D)").find("0.5"), std::string::npos);
+    EXPECT_EQ(hold_values(only, "bus (D)").find("-0.08"), std::string::npos);
+}
+
 TEST(LibertyEstimator, NominalVoltageAtOtherTemperatureIsNotNamed25C) {
     const std::string lib = emit_lib("oc_hot",
         std::string("{") + kSchema +

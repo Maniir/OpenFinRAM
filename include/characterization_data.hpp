@@ -41,6 +41,8 @@ struct CharacterizationConstraints {
 struct CharacterizationTiming {
     CharacterizationDelay delay;
     CharacterizationConstraints constraints;
+    // D goes straight to the write driver's latch, so it needs its own numbers.
+    CharacterizationConstraints data_constraints;
 };
 
 // Measured values that override the estimated early-PPA constants in

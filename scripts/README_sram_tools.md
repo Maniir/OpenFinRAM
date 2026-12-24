@@ -84,7 +84,7 @@ python3 scripts/gen_table3_report.py \
 ## Periphery status and remaining signoff
 
 The open-source `ctrl_decode` flow now preserves and checks its 108 physical
-delay inverters, uses a dedicated `BUFx4` stage on every WLT/WLB with predicted
+delay inverters, uses a dedicated driver stage (`BUFx4` to `BUFx24`, by load) on every WLT/WLB with predicted
 array capacitance, performs propagated-clock CTS, and fails on post-route
 setup/hold or electrical violations. Its current 2.5 ns SDC is a conservative
 TT implementation target using routed global parasitics; it is not yet an

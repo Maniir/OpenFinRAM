@@ -52,7 +52,16 @@ Controller timing uses routed global parasitics at TT. Missing timing
 paths, setup or hold failures and electrical violations stop the build.
 For read-column timing, see [Xyce and corner Liberty generation](docs/xyce_read_timing.md).
 The controller STA and read model cover different portions of the SRAM.
-The generated Liberty holds the read column only, not the controller delay.
+By default the generated Liberty holds the read column only, not the controller
+delay. `tech/timing/` has the controller's measured timing for four shapes in three
+corners, all with `sdel` = 4; see the same document for how to use and measure it.
+
+**D is not registered.** The other inputs are taken at the rising clock edge, but
+D goes straight to a latch in the write driver that closes when the write pulse
+starts. In the slow corner D must stay valid for about 0.4 ns after the edge, so
+launch it from the falling edge or through a latch that is open while the clock is
+low.
+
 The layout is experimental. `tests/check_lvs.py` compares its transistors with
 the netlist. In KLayout's ASAP7 deck, the library flop `DFFHQNx1` leaves
 LIG.S.4-5 and V1.S.4. The KLayout port also reports SDT.W.3 in every bitcell,

@@ -58,8 +58,8 @@ process variation are outside this model.
 
 The four measured tables are rising and falling read delays and output
 transitions on a 3 × 3 grid. Slew uses 10–90% thresholds and delay uses
-50% crossings. Setup, hold, minimum period and pin capacitances retain
-the compiler's coarse defaults. Power is unmodeled. Use this data for
+50% crossings. Without `--controller`, setup, hold, minimum period and pin
+capacitances retain the compiler's coarse defaults. Power is unmodeled. Use this data for
 early comparison only. It cannot establish the macro's operating frequency
 or signoff timing.
 
@@ -69,3 +69,40 @@ slew and 46.08 fF output load, compare `cell_rise[1][1] * 1000` in the
 JSON against a rising path through a macro output. For the default
 `sram_x4x4x1` TT run with Xyce 7.10.0, OpenSTA 2.7.0 reported 167.806 ps.
 That check verifies units and table selection.
+
+## Timing of the whole macro
+
+`scripts/simulate_macro.py` writes a transistor deck of the finished, routed
+controller with two real data bits, one beside the controller and one at the far
+end. It writes and reads back to back, and `--check` compares each read with what
+was written. It needs the run directory of the macro and that of a 16 x 4 macro,
+which supplies the cells:
+
+```bash
+python3 scripts/simulate_macro.py --run big --small small --num-wls 32 \
+    --num-data-bits 128 --corner SS --period 1.2 --sdel 4 \
+    --data-window 0 0.4 --output deck.cir
+Xyce deck.cir && python3 scripts/simulate_macro.py --check deck.csv
+```
+
+`tech/timing/<macro>_<corner>.json` holds the results. With
+`characterize_macro.py --controller <file>`, the read column fires its sense
+amplifier when the real controller does, and the Liberty gets the measured setup,
+hold and minimum period. D has its own setup and hold. The minimum period is the
+shortest cycle that was simulated, not the limit.
+
+The files belong to these macros built with the tools of this version. Measure
+again after a change to the controller, its drivers or the placement.
+
+Slow corner, `sdel` = 4, D held 0.35 to 0.40 ns after the edge, 1.2 ns cycle:
+
+| Words x bits | Sense enable | Amplifier sees | Clock to data, 5 / 46 fF |
+| --- | ---: | ---: | ---: |
+| 128 x 128 | 0.51 ns | 490 mV | 0.60 / 0.63 ns |
+| 256 x 128 | 0.55 ns | 500 mV | 0.63 / 0.66 ns |
+| 512 x 32 | 0.51 ns | 480 mV | 0.59 / 0.62 ns |
+| 1024 x 128 | 0.59 ns | 170 mV | 0.67 / 0.70 ns |
+
+Not covered: device mismatch, supply drop, coupling, extracted parasitics (wire
+loads are estimates), and all data bits at once. With `sdel` = 0 the 256 x 128
+macro also worked, but its amplifier saw only 100 to 120 mV.

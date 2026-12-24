@@ -66,7 +66,8 @@ bool read_lef_size(const std::string& lef_path, MacroSize& size, std::string* er
 void emit_constraint_arcs(std::ostringstream& out,
                           const std::string& template_name,
                           const std::string& indent,
-                          const CharacterizationConstraints* measured) {
+                          const CharacterizationConstraints* measured,
+                          double default_hold = 0.05) {
     auto join = [&out](const std::vector<double>& v) {
         for (size_t i = 0; i < v.size(); ++i) {
             if (i) out << ", ";
@@ -78,7 +79,8 @@ void emit_constraint_arcs(std::ostringstream& out,
         // values emit identical bytes on either path.
         std::vector<double> index_1{0.009, 0.227};
         std::vector<double> index_2{0.009, 0.227};
-        const Table2D kFlat{{0.05, 0.05}, {0.05, 0.05}};
+        const double flat = std::string(timing_type) == "hold_rising" ? default_hold : 0.05;
+        const Table2D kFlat{{flat, flat}, {flat, flat}};
         const Table2D* rise = &kFlat;
         const Table2D* fall = &kFlat;
         if (measured && measured->present) {
@@ -129,6 +131,8 @@ void emit_input_pin(std::ostringstream& out,
     out << "    }\n";
 }
 
+constexpr double kDefaultDataHold = 0.5;
+
 void emit_input_bus(std::ostringstream& out,
                     const std::string& name,
                     const std::string& bus_type,
@@ -147,8 +151,15 @@ void emit_input_bus(std::ostringstream& out,
         out << "        clocked_on : \"clk\";\n";
         out << "      }\n";
     }
-    emit_constraint_arcs(out, constraint_template, "      ",
-                         data ? &data->timing.constraints : nullptr);
+    if (memory_write) {
+        // D has no register. The write driver's latch closes only when the write
+        // pulse starts, so D must stay valid well after the clock edge.
+        emit_constraint_arcs(out, constraint_template, "      ",
+                             data ? &data->timing.data_constraints : nullptr, kDefaultDataHold);
+    } else {
+        emit_constraint_arcs(out, constraint_template, "      ",
+                             data ? &data->timing.constraints : nullptr);
+    }
     out << "    }\n";
 }
 

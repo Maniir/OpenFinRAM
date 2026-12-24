@@ -787,7 +787,8 @@ def read_sample_ns(log: str, deck: Path) -> dict[str, float]:
 
 
 def sweep_document(depth: int, models_inc: str, model_desc: str, exe: str,
-                   workdir: Path, temperature: float) -> dict:
+                   workdir: Path, temperature: float,
+                   sense_ps: float | None = None) -> dict:
     """Measure a representative read column. All Liberty tables use ns and pF."""
     if depth < 2 or not math.isfinite(temperature) or temperature <= -273.15:
         raise ValueError("invalid column depth or temperature")
@@ -796,6 +797,10 @@ def sweep_document(depth: int, models_inc: str, model_desc: str, exe: str,
     access.write_text(gen_deck(depth, models_inc, True, "xyce"))
     t_acc = parse_measure(run_sim(access, "xyce", exe), "t_access")
     sae_ps = replica_delay_ps(t_acc)
+    if sense_ps is not None:
+        if sense_ps < sae_ps:
+            raise ValueError(f"sense enable at {sense_ps:g} ps, the bitline needs {sae_ps:.0f} ps")
+        sae_ps = sense_ps
 
     tables = {name: [] for name in
               ("cell_rise", "cell_fall", "rise_transition", "fall_transition")}

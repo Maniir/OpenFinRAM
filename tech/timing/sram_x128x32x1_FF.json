@@ -1,0 +1,11 @@
+{
+  "macro": "sram_x128x32x1",
+  "corner": "FF",
+  "sense_ps": 259.8,
+  "min_period_ns": 1.2,
+  "setup_ns": 0.063,
+  "hold_ns": -0.03,
+  "data_setup_ns": 0.0,
+  "data_hold_ns": 0.25,
+  "source": "sdel=4. Transistor simulation of the routed controller with two data bits: writes and reads back to back at 1.2 ns, D valid from the clock edge to 0.20 ns after it, plus 0.05 ns on the hold. Address and control pins from static timing with estimated wires. No device mismatch or supply drop."
+}
