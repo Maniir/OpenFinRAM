@@ -54,9 +54,10 @@ For read-column timing, see [Xyce and corner Liberty generation](docs/xyce_read_
 The controller STA and read model cover different portions of the SRAM.
 The generated Liberty holds the read column only, not the controller delay.
 The layout is experimental. `tests/check_lvs.py` compares its transistors with
-the netlist. In KLayout's ASAP7 deck, SDT.W.3 is left in every bitcell, and
-LIG.S.4-5 and V1.S.4 in the library flop `DFFHQNx1`. The PDK's own Calibre deck
-exempts SRAM cells from SDT.W.3; the KLayout deck does not. In that deck's `deep`
+the netlist. In KLayout's ASAP7 deck, the library flop `DFFHQNx1` leaves
+LIG.S.4-5 and V1.S.4. The KLayout port also reports SDT.W.3 in every bitcell,
+because it drops the exemption for SRAM cells that the PDK's own Calibre deck
+has; net-compiler's ASAP7 installer puts it back. In that deck's `deep`
 mode, larger macros can crash KLayout and leave an empty report that looks clean,
 so check that the log ends with "DRC finished".
 
