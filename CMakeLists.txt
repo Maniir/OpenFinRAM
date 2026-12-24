@@ -64,6 +64,7 @@ install(TARGETS OpenFinRAM RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(DIRECTORY scripts/ DESTINATION ${CMAKE_INSTALL_DATADIR}/OpenFinRAM/scripts
         FILES_MATCHING PATTERN "*.py")
 install(FILES tests/check_macro_pins.py tests/check_sram_spice.py tests/check_array_connections.py
+        tests/check_lvs.py
         DESTINATION ${CMAKE_INSTALL_DATADIR}/OpenFinRAM/scripts)
 install(DIRECTORY tech/ DESTINATION ${CMAKE_INSTALL_DATADIR}/OpenFinRAM/tech)
 

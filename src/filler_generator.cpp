@@ -70,6 +70,15 @@ static BoundaryInfo get_boundary_info(gdstk::Cell* cell, const LayerMap& layer_m
     return info;
 }
 
+// The gate contacts on the outer edge of the SRAM area reach over it. The marker
+// covers them whole, because the rules for them differ inside and outside of it.
+gdstk::Polygon* sram_marker(double x_min, double y_min, double x_max, double y_max, const LayerMap& layer_map) {
+    const LayerDef* layer = layer_map.get_layer("SRAMDRC", LayerPurpose::Drawing);
+    gdstk::Polygon* marker = (gdstk::Polygon*)gdstk::allocate_clear(sizeof(gdstk::Polygon));
+    *marker = gdstk::rectangle({x_min, y_min}, {x_max, y_max}, layer ? layer->tag() : gdstk::make_tag(99, 0));
+    return marker;
+}
+
 // ============================================================================
 // Helper function: Create Gate and Fin filler cell
 // ============================================================================
@@ -531,6 +540,9 @@ gdstk::Cell* create_filler_top(
         filler_cell->polygon_array.append(lig_poly);
     }
     
+    filler_cell->polygon_array.append(sram_marker(
+        0.0, lig_y_top - 0.002, config.ctrl_decode_width, lig_y_top + lig_height + 0.002, layer_map));
+
     LOGI << "  Added LIG polygon (full width)";
     
     gdstk::Polygon* boundary = (gdstk::Polygon*)gdstk::allocate_clear(sizeof(gdstk::Polygon));
@@ -841,6 +853,9 @@ gdstk::Cell* create_filler_bottom(
         filler_cell->polygon_array.append(lig_poly);
     }
     
+    filler_cell->polygon_array.append(sram_marker(
+        0.0, lig_y_bottom - 0.002, config.ctrl_decode_width, lig_y_bottom + lig_height + 0.002, layer_map));
+
     LOGI << "  Added LIG polygon (full width)";
     
     gdstk::Polygon* boundary = (gdstk::Polygon*)gdstk::allocate_clear(sizeof(gdstk::Polygon));

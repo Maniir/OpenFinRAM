@@ -103,6 +103,10 @@ struct FillerConfig {
 // Filler Cell Generator Functions
 // ============================================================================
 
+/// A SRAMDRC marker over a rectangle, for gate contacts that reach over the edge
+/// of the SRAM area.
+gdstk::Polygon* sram_marker(double x_min, double y_min, double x_max, double y_max, const LayerMap& layer_map);
+
 /**
  * @brief Create a custom FILLER_BLANK_COLGRP_TOPnBOT cell
  * 

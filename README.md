@@ -52,8 +52,13 @@ Controller timing uses routed global parasitics at TT. Missing timing
 paths, setup or hold failures and electrical violations stop the build.
 For read-column timing, see [Xyce and corner Liberty generation](docs/xyce_read_timing.md).
 The controller STA and read model cover different portions of the SRAM.
-The layout is experimental. KLayout DRC still finds violations, and
-transistor-level LVS remains unverified.
+The generated Liberty holds the read column only, not the controller delay.
+The layout is experimental. `tests/check_lvs.py` compares its transistors with
+the netlist. In KLayout's ASAP7 deck, SDT.W.3 is left in every bitcell, and
+LIG.S.4-5 and V1.S.4 in the library flop `DFFHQNx1`. The PDK's own Calibre deck
+exempts SRAM cells from SDT.W.3; the KLayout deck does not. In that deck's `deep`
+mode, larger macros can crash KLayout and leave an empty report that looks clean,
+so check that the log ends with "DRC finished".
 
 ## Tests
 
@@ -79,6 +84,14 @@ cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on
   checks the M1–M5 metal and vias of a single bank for opens and shorts
   at the controller and array interfaces. This check excludes transistor
   extraction and device matching.
+- `python3 tests/check_lvs.py path/to/macro.gds tmp/sram_flat_<timestamp>.sp`
+  extracts the transistors and wiring with KLayout's Python module and compares
+  them with the netlist by topology, width and pin name. Supplies that are
+  shorted, or joined only through a well or the substrate, fail. Body terminals,
+  parasitics and transistor lengths are not compared.
+
+`scripts/fix_leaf_cells.py` holds the corrections made to the leaf-cell library
+`tech/gds/srambank_32b_boundary_2.gds`, with the reason for each.
 
 ## Commercial Flow (Cadence / Synopsys, default)
 

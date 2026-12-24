@@ -2232,6 +2232,11 @@ bool LayoutGenerator::run_sram_gds_integration_and_writeback() {
                 bottom_ref->magnification = 1.0;
                 sram_cell->reference_array.append(bottom_ref);
                 
+                // The gate contacts of the first row reach 8 nm toward the controller.
+                sram_cell->polygon_array.append(OpenFinRAM::sram_marker(
+                    -0.054, y_offset + stacked_size.height, stacked_size.width - 0.054,
+                    y_offset + stacked_size.height + 0.010, layer_map_));
+
                 y_offset += stacked_size.height + ARRAY_CTRL_GAP;
                 max_width = std::max(max_width, stacked_size.width + 0.054);
                 
@@ -2257,6 +2262,10 @@ bool LayoutGenerator::run_sram_gds_integration_and_writeback() {
                 top_ref->magnification = 1.0;
                 sram_cell->reference_array.append(top_ref);
                 
+                sram_cell->polygon_array.append(OpenFinRAM::sram_marker(
+                    -0.054, y_offset + ARRAY_CTRL_GAP - 0.010, stacked_size.width - 0.054,
+                    y_offset + ARRAY_CTRL_GAP, layer_map_));
+
                 y_offset += stacked_size.height + ARRAY_CTRL_GAP - 0.027;
                 
                 // 5. 頂部：filler_top

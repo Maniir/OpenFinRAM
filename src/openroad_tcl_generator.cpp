@@ -217,7 +217,9 @@ bool OpenRoadTclGenerator::generate_run_tcl(double width, double height,
     file << "catch {source \"" << join_path(platform_path, "make_tracks.tcl") << "\"} ; puts \"tracks sourced or skipped\"\n";
     file << "catch {source \"" << join_path(tech_root, "make_tracks.tcl") << "\"} ; puts \"tech tracks sourced or skipped\"\n";
     // Create tracks explicitly with positive offsets (ASAP7 M2 has -0.27 which fails validation)
-    file << "make_tracks M1 -x_offset 0 -y_offset 0 -x_pitch 0.036 -y_pitch 0.036\n";
+    // M1 only carries pins here. Its tracks run through the middle of the gate
+    // pins, so a via covers the pin and nothing beside it.
+    file << "make_tracks M1 -x_offset 0.009 -y_offset 0 -x_pitch 0.018 -y_pitch 0.036\n";
     file << "make_tracks M2 -x_offset 0 -y_offset 0 -x_pitch 0.036 -y_pitch 0.036\n";
     file << "make_tracks M3 -x_offset 0 -y_offset 0 -x_pitch 0.036 -y_pitch 0.036\n";
     file << "make_tracks M4 -x_offset 0 -y_offset 0 -x_pitch 0.048 -y_pitch 0.048\n";
@@ -237,6 +239,40 @@ add_pdn_stripe -grid controller -layer M1 -width 0.018 -followpins
 add_pdn_stripe -grid controller -layer M5 -width 0.120 -offset 0.288 -spacing 0.168 -pitch 3.024 -starts_with POWER
 add_pdn_connect -grid controller -layers {M1 M5}
 pdngen
+
+# pdngen rounds the via stacks centred on y=0 up by 1 nm and then drops them,
+# which leaves the bottom VSS rail without metal. Copy those of the next VSS
+# rail, one rail pair (540 nm) higher.
+set tech [ord::get_db_tech]
+set vss [[ord::get_db_block] findNet VSS]
+set swire [lindex [$vss getSWires] 0]
+foreach box [$swire getWires] {
+    set layer [expr {[$box isVia] ? "via" : [[$box getTechLayer] getName]}]
+    set x0 [$box xMin]; set x1 [$box xMax]; set y0 [$box yMin]; set y1 [$box yMax]
+    if {$layer eq "M5"} {
+        if {$y0 > -12} { odb::dbSBox_create $swire [$tech findLayer M5] $x0 -12 $x1 $y1 STRIPE }
+    } elseif {$y0 > 500 && $y1 < 580 && $layer ne "M1"} {
+        if {$layer eq "via"} {
+            set x [expr {($x0 + $x1) / 2}]
+            if {[$box getBlockVia] ne "NULL"} {
+                odb::dbSBox_create $swire [$box getBlockVia] $x 0 STRIPE
+            } else {
+                odb::dbSBox_create $swire [$box getTechVia] $x 0 STRIPE
+            }
+        } else {
+            odb::dbSBox_create $swire [$tech findLayer $layer] $x0 [expr {$y0 - 540}] $x1 [expr {$y1 - 540}] DRCFILL
+        }
+    }
+}
+foreach {name first} {VSS 0 VDD 270} {
+    set vias {}
+    foreach box [[lindex [[[ord::get_db_block] findNet $name] getSWires] 0] getWires] {
+        if {[$box isVia]} { dict incr vias [expr {([$box yMin] + [$box yMax]) / 2}] }
+    }
+    for {set y $first} {$y <= [[[ord::get_db_block] getDieArea] yMax]} {incr y 540} {
+        if {![dict exists $vias $y] || [dict get $vias $y] % 4 != 0} { error "PERIPHERY_STRUCTURE: $name rail at y=$y has no complete via stack" }
+    }
+}
 )PDN";
     file << "tapcell -distance 14 -tapcell_master TAPCELL_ASAP7_75t_R\n\n";
 
@@ -254,7 +290,7 @@ pdngen
     // generated SDC.  Dedicated BUFx4 stages already isolate every WL output.
     file << "global_placement -density 0.70\n";
     file << "estimate_parasitics -placement\n";
-    file << "repair_design -max_utilization 90 -slew_margin 10 -cap_margin 10 -verbose\n";
+    file << "repair_design -max_utilization 90 -slew_margin 25 -cap_margin 10 -verbose\n";
     file << "detailed_placement\n";
     file << "optimize_mirroring\n";
     file << "check_placement -verbose -report_file_name placement_check.rpt\n\n";
@@ -280,7 +316,10 @@ pdngen
     // legality.  Do not attempt a second decap-as-filler pass into zero gaps.
     file << "filler_placement \"FILLER_ASAP7_75t_R FILLERxp5_ASAP7_75t_R\"\n";
     file << "global_route\n";
-    file << "detailed_route -output_drc detailed_route_drc.rpt\n\n";
+    // The router uses one thread unless told otherwise. The result is the same.
+    file << "set_thread_count [expr {min(8, [cpu_count])}]\n";
+    file << "detailed_route -output_drc detailed_route_drc.rpt\n";
+    file << "if {[file size detailed_route_drc.rpt] > 0} { error \"PERIPHERY_ROUTE: routing violations remain, see detailed_route_drc.rpt\" }\n\n";
 
     // Post-route-equivalent STA uses routed global parasitics plus the explicit
     // ASAP7 RC model.  This flow has no extraction SPEF yet, so reports say so

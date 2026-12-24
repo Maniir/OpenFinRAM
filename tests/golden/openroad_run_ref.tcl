@@ -26,7 +26,7 @@ check_setup -verbose > pre_place_setup.rpt
 initialize_floorplan -die_area "0 0 10.000 31.320" -core_area "0 0 10.000 31.320" -site asap7sc7p5t
 catch {source "/nonexistent/platform/asap7/make_tracks.tcl"} ; puts "tracks sourced or skipped"
 catch {source "@REPO_ROOT@/tech/make_tracks.tcl"} ; puts "tech tracks sourced or skipped"
-make_tracks M1 -x_offset 0 -y_offset 0 -x_pitch 0.036 -y_pitch 0.036
+make_tracks M1 -x_offset 0.009 -y_offset 0 -x_pitch 0.018 -y_pitch 0.036
 make_tracks M2 -x_offset 0 -y_offset 0 -x_pitch 0.036 -y_pitch 0.036
 make_tracks M3 -x_offset 0 -y_offset 0 -x_pitch 0.036 -y_pitch 0.036
 make_tracks M4 -x_offset 0 -y_offset 0 -x_pitch 0.048 -y_pitch 0.048
@@ -85,6 +85,40 @@ add_pdn_stripe -grid controller -layer M1 -width 0.018 -followpins
 add_pdn_stripe -grid controller -layer M5 -width 0.120 -offset 0.288 -spacing 0.168 -pitch 3.024 -starts_with POWER
 add_pdn_connect -grid controller -layers {M1 M5}
 pdngen
+
+# pdngen rounds the via stacks centred on y=0 up by 1 nm and then drops them,
+# which leaves the bottom VSS rail without metal. Copy those of the next VSS
+# rail, one rail pair (540 nm) higher.
+set tech [ord::get_db_tech]
+set vss [[ord::get_db_block] findNet VSS]
+set swire [lindex [$vss getSWires] 0]
+foreach box [$swire getWires] {
+    set layer [expr {[$box isVia] ? "via" : [[$box getTechLayer] getName]}]
+    set x0 [$box xMin]; set x1 [$box xMax]; set y0 [$box yMin]; set y1 [$box yMax]
+    if {$layer eq "M5"} {
+        if {$y0 > -12} { odb::dbSBox_create $swire [$tech findLayer M5] $x0 -12 $x1 $y1 STRIPE }
+    } elseif {$y0 > 500 && $y1 < 580 && $layer ne "M1"} {
+        if {$layer eq "via"} {
+            set x [expr {($x0 + $x1) / 2}]
+            if {[$box getBlockVia] ne "NULL"} {
+                odb::dbSBox_create $swire [$box getBlockVia] $x 0 STRIPE
+            } else {
+                odb::dbSBox_create $swire [$box getTechVia] $x 0 STRIPE
+            }
+        } else {
+            odb::dbSBox_create $swire [$tech findLayer $layer] $x0 [expr {$y0 - 540}] $x1 [expr {$y1 - 540}] DRCFILL
+        }
+    }
+}
+foreach {name first} {VSS 0 VDD 270} {
+    set vias {}
+    foreach box [[lindex [[[ord::get_db_block] findNet $name] getSWires] 0] getWires] {
+        if {[$box isVia]} { dict incr vias [expr {([$box yMin] + [$box yMax]) / 2}] }
+    }
+    for {set y $first} {$y <= [[[ord::get_db_block] getDieArea] yMax]} {incr y 540} {
+        if {![dict exists $vias $y] || [dict get $vias $y] % 4 != 0} { error "PERIPHERY_STRUCTURE: $name rail at y=$y has no complete via stack" }
+    }
+}
 tapcell -distance 14 -tapcell_master TAPCELL_ASAP7_75t_R
 
 set physical_delay_cells [get_cells -hierarchical -quiet {physical_delay_*}]
@@ -97,7 +131,7 @@ set_dont_touch $physical_delay_cells
 
 global_placement -density 0.70
 estimate_parasitics -placement
-repair_design -max_utilization 90 -slew_margin 10 -cap_margin 10 -verbose
+repair_design -max_utilization 90 -slew_margin 25 -cap_margin 10 -verbose
 detailed_placement
 optimize_mirroring
 check_placement -verbose -report_file_name placement_check.rpt
@@ -115,7 +149,9 @@ check_placement -verbose -report_file_name placement_post_cts.rpt
 
 filler_placement "FILLER_ASAP7_75t_R FILLERxp5_ASAP7_75t_R"
 global_route
+set_thread_count [expr {min(8, [cpu_count])}]
 detailed_route -output_drc detailed_route_drc.rpt
+if {[file size detailed_route_drc.rpt] > 0} { error "PERIPHERY_ROUTE: routing violations remain, see detailed_route_drc.rpt" }
 
 estimate_parasitics -global_routing
 set final_paths [find_timing_paths -path_delay max -group_path_count 100]
