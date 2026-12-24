@@ -79,6 +79,26 @@ public:
         return capacitances;
     }
 
+    // Load of each controller output in pF for the single-port macro: the gates
+    // it drives plus its M3 wire over the full height of both arrays. The fin
+    // counts per data bit are those of the netlist, as each net drives the same
+    // I/O column or row of cells for every bit. 0.040 fF per logic fin and 0.031
+    // per bitcell fin are BSIM-CMG gate charges at SS; TT is about the same.
+    // The regression above holds only a small part of this.
+    static std::map<std::string, double> single_port_loads(int bits) {
+        const std::map<std::string, int> fins = {
+            {"wlt", 16}, {"wlb", 16}, {"yselt", 6}, {"yseltn", 6}, {"yselb", 6}, {"yselbn", 6},
+            {"blprechtn", 24}, {"blprechbn", 24}, {"sae", 24}, {"saprechn", 16},
+            {"wrena", 6}, {"wrenan", 12}, {"oe_out", 36}, {"oeb_out", 36}};
+        const double wire = 0.160e-3 * (12.0 + 1.07 * bits);  // pF/um * um
+        std::map<std::string, double> loads;
+        for (const auto& entry : fins) {
+            const double per_fin = entry.first[0] == 'w' && entry.first[1] == 'l' ? 0.031e-3 : 0.040e-3;
+            loads[entry.first] = bits * entry.second * per_fin + wire;
+        }
+        return loads;
+    }
+
     // Get capacitance for a specific signal
     double predict(const std::string& signal, int bit_num, int stacked) {
         auto all_caps = predict_all(bit_num, stacked);

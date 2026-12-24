@@ -30,6 +30,10 @@ public:
 
     bool parse_qor_report(const std::string& qor_file);
     const QoRReport2& get_qor_report() const { return qor_; }
+    /// Buffers for the wordlines and for the other array controls, sized for
+    /// their loads in fF.
+    void set_output_loads(double wordline_ff, double control_ff);
+    void set_placement_density(double density) { placement_density_ = density; }
 
     double calculate_floorplan_height(double width) const;
     double align_to_site_height(double h) const;
@@ -72,6 +76,9 @@ private:
     double bitcell_width_ = 0.108;
     int local_cpu_ = 8;
     QoRReport2 qor_;
+    std::string wl_driver_ = "BUFx4_ASAP7_75t_R", control_driver_ = "BUFx4_ASAP7_75t_R";
+    double placement_density_ = 0.70;
+    double wl_driver_area_ = 0.10206, control_driver_area_ = 0.10206;
 
     // helpers
     bool file_exists(const std::string& p) const;

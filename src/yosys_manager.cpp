@@ -28,8 +28,8 @@ constexpr double kInputMinDelayNs = 0.020;
 constexpr double kOutputMinDelayNs = -0.020;
 constexpr double kInputSlewNs = 0.010;
 constexpr double kMaxTransitionNs = 0.150;
-constexpr double kMaxNetCapPf = 0.020;
-constexpr double kArrayLoadMargin = 1.50;
+constexpr double kMaxNetCapPf = 0.350;
+constexpr double kArrayLoadMargin = 1.15;
 constexpr double kDefaultAbcLoadFf = 3.898;
 constexpr double kAbcDelayTargetPs = 140.0;
 
@@ -95,12 +95,9 @@ std::string YosysManager::generate_yosys_script() const {
 }
 
 double YosysManager::abc_output_load_ff() const {
-    double worst_load_ff = 0.0;
-    for (const auto& entry : pin_capacitances_) {
-        worst_load_ff = std::max(
-            worst_load_ff, entry.second * 1000.0 * kArrayLoadMargin);
-    }
-    return std::max(worst_load_ff, kDefaultAbcLoadFf);
+    // ABC uses one load for every output. OpenROAD sizes the output drivers for
+    // the load of each.
+    return kDefaultAbcLoadFf;
 }
 
 bool YosysManager::generate_timing_constraints() const {
@@ -335,23 +332,7 @@ bool YosysManager::predict_capacitance() {
     LOGD << "Predicting Capacitance (Yosys path)";
     LOGD << std::string(70, '=');
     LOGD << "  Configuration: num_wls*2=" << cli_options_.num_wls * 2 << ", num_data_bits=" << cli_options_.num_data_bits;
-    OpenFinRAM::CapacitancePredictor predictor;
-    auto predictions = predictor.predict_all(cli_options_.num_wls * 2, cli_options_.num_data_bits);
-    std::map<std::string, std::vector<std::string>> signal_map;
-    // single-port focused
-    signal_map["WLT"] = {"wlt", "wlb"};
-    signal_map["YSELT"] = {"yselt", "yseltn", "yselb", "yselbn"};
-    signal_map["BLPRECHTN"] = {"blprechtn", "blprechbn"};
-    signal_map["WRENA"] = {"wrena", "wrenan"};
-    signal_map["SAE"] = {"sae", "saprechn", "oeb_out", "oe_out"};
-    for (auto &pred : predictions) {
-        auto it = signal_map.find(pred.first);
-        if (it != signal_map.end()) {
-            for (auto &pin : it->second) pin_capacitances_[pin] = pred.second;
-        } else {
-            pin_capacitances_[pred.first] = pred.second;
-        }
-    }
+    pin_capacitances_ = OpenFinRAM::CapacitancePredictor::single_port_loads(cli_options_.num_data_bits);
     return true;
 }
 

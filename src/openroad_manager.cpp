@@ -1,3 +1,4 @@
+#include "capacitance_predictor.hpp"
 #include "openroad_manager.hpp"
 
 #include <cmath>
@@ -74,6 +75,9 @@ bool OpenRoadManager::run_openroad_flow() {
         return false;
     }
 
+    const auto loads = OpenFinRAM::CapacitancePredictor::single_port_loads(cli_options_.num_data_bits);
+    gen.set_output_loads(loads.at("wlt") * 1000.0, loads.at("oe_out") * 1000.0);
+
     std::string work_dir = join_path(get_current_dir_name(), "tmp/openroad_" + get_run_timestamp());
     if (!directory_exists(work_dir)) {
         if (!create_directory(work_dir, nullptr) && !directory_exists(work_dir)) {
@@ -111,7 +115,8 @@ bool OpenRoadManager::run_openroad_flow() {
         platform_path = tech_root;
     }
 
-    if (!gen.generate_run_tcl(sram_width, 0.0, output_tcl,
+    auto generate = [&]() {
+        if (!gen.generate_run_tcl(sram_width, 0.0, output_tcl,
                               cli_options_.num_wls, cli_options_.num_wls,
                               num_ysel, addr_width,
                               cli_options_.num_banks,
@@ -120,6 +125,9 @@ bool OpenRoadManager::run_openroad_flow() {
         LOGE << "Failed to generate OpenROAD run.tcl";
         return false;
     }
+        return true;
+    };
+    if (!generate()) return false;
     LOGI << "OpenROAD run.tcl generated at: " << output_tcl;
 
     std::string log_file = join_path(work_dir, "openroad.log");
@@ -146,6 +154,14 @@ bool OpenRoadManager::run_openroad_flow() {
         }
     }
     bool or_ok = gen.run_openroad(output_tcl, work_dir, log_file, openroad_bin);
+    // A few routing or slew violations can hang on where the cells landed.
+    for (double density : {0.75, 0.60}) {
+        if (or_ok) break;
+        LOGW << "OpenROAD periphery flow failed, trying placement density " << density;
+        gen.set_placement_density(density);
+        if (!generate()) return false;
+        or_ok = gen.run_openroad(output_tcl, work_dir, log_file, openroad_bin);
+    }
     std::string def_path = join_path(work_dir, "ctrl_decode.def");
     std::string v_path = join_path(work_dir, "netlist_for_lvs.v");
     if (!or_ok) {
