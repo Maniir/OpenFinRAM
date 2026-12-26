@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "cell_utils.hpp"
@@ -27,6 +29,7 @@ inline bool connect_macro_power(gdstk::Cell& top, const CellSize& size,
     std::string line, net;
     double units = 0;
     unsigned vdd = 0, vss = 0;
+    std::set<std::tuple<std::string, double, double>> stripes;
     bool special = false;
     auto rect = [&](uint32_t layer, double x0, double y0, double x1, double y1) {
         auto* shape = static_cast<gdstk::Polygon*>(gdstk::allocate_clear(sizeof(gdstk::Polygon)));
@@ -57,6 +60,10 @@ inline bool connect_macro_power(gdstk::Cell& top, const CellSize& size,
             LOGE << "Malformed controller power stripe: " << line;
             return false;
         }
+        // The bottom VSS repair can extend an existing DEF segment by
+        // 1 nm. Both segments project onto the same full-height macro
+        // strap, so emit its label, metal and array vias only once.
+        if (!stripes.emplace(net, x, width).second) continue;
         x /= units;
         const double half = width / (2 * units);
         if (x - half < size.min.x || x + half > size.max.x) return false;

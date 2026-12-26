@@ -42,6 +42,7 @@ lef_text = lef.read_text()
 assert re.search(rf'^MACRO\s+{re.escape(top.name)}\s*$', lef_text, re.M)
 lef_pins = set(re.findall(r'^\s*PIN\s+(\S+)', lef_text, re.M))
 gds_pins = set()
+locations = set()
 missing_geometry = []
 for index in layout.layer_indexes():
     info = layout.get_info(index)
@@ -57,6 +58,10 @@ for index in layout.layer_indexes():
         text = shape.text
         gds_pins.add(text.string)
         point = text.trans.disp
+        location = (text.string, info.layer, point.x, point.y)
+        if location in locations:
+            sys.exit(f"duplicate pin label at {location}")
+        locations.add(location)
         # Include one DBU around labels on polygon edges.
         probe = kdb.Box(point.x-1, point.y-1, point.x+1, point.y+1)
         if metal.interacting(kdb.Region(probe)).is_empty():
