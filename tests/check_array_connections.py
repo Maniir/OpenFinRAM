@@ -102,6 +102,18 @@ def check(gds, lef):
                 supplies.add(name)
     require(supplies == {"vdd", "vss"}, "missing controller M1 supply labels")
 
+    # Outer dummy devices have D=S and disappear from a reduced SPICE
+    # comparison. Probe the M1 rail in each corner on both mirrored caps
+    # without allowing either the well or the substrate to close a path.
+    caps = [i for i in top.each_inst() if i.cell.name.startswith("FILLER_")]
+    require(len(caps) == 2, "missing upper or lower array cap")
+    rail = db.Point(round(0.054 / layout.dbu), 0)
+    for cap in caps:
+        corners = [i for i in cap.cell.each_inst() if i.cell.name == "dummy_corner_v2_lr"]
+        require(len(corners) == 2, f"missing corner of {cap.cell.name}")
+        for corner in corners:
+            probe(19, cap.trans * corner.trans * rail, "vss", "array edge")
+
     # A flush V4 bar makes electrical contact but can escape the KLayout
     # enclosure check. Check the two opposite ends in the assembled macro,
     # including the M5 extensions supplied by the arrays at the outer rails.

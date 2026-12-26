@@ -62,6 +62,14 @@ def main():
             sys.exit(f"expected a supply short, got {bad.stdout}")
         print("Rejected VDD to VSS short")
 
+        # Disconnect both end rails from metal while keeping the taps.
+        layout = read()
+        corner = layout.cell("dummy_corner_v2_lr")
+        strap, = [s for s in corner.shapes(layout.layer(19, 0)).each()
+                  if s.bbox() == db.DBox(0.045, 0, 0.063, 0.139).to_itype(layout.dbu)]
+        strap.box = db.DBox(0.045, 0.084, 0.063, 0.139).to_itype(layout.dbu)
+        reject(layout, "open vss at array edge")
+
         # Remove the bottom ground stacks, including those in filler-only rows.
         layout = read()
         controller = layout.cell("ctrl_decode")

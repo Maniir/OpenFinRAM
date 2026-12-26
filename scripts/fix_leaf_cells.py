@@ -54,6 +54,10 @@ def fix(layout):
     for y0, y1 in ((0.108, 0.135), (0.027, 0.0725), (0.216, 0.243)):
         edit(layout, "dummy_corner_lr", SDT, (0.123, y0, 0.147, y1), None)
 
+    # Extend the corner's M1 ground strap to the outer rail. Without this
+    # return, edge diffusion reaches ground only through the substrate.
+    edit(layout, "dummy_corner_v2_lr", M1, (0.045, 0.084, 0.063, 0.139), (0.045, 0, 0.063, 0.139))
+
     # LIG.LISD.S.7: 14.4 nm from the corner of the dummy cell beside it.
     edit(layout, "tapcell_sram_6t122", GATE_CONTACT, (0.017, 0.1605, 0.054, 0.1765), (0.019, 0.1605, 0.054, 0.1765))
     edit(layout, "tapcell_sram_6t122", GATE_CONTACT, (0.054, 0.1605, 0.091, 0.1765), (0.054, 0.1605, 0.089, 0.1765))
