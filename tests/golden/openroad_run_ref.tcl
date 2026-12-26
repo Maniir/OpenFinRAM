@@ -210,6 +210,76 @@ detailed_placement
 check_placement -verbose -report_file_name placement_post_cts.rpt
 
 filler_placement "FILLER_ASAP7_75t_R FILLERxp5_ASAP7_75t_R"
+
+# A narrow controller can fit entirely between tapcell columns. Two
+# mirrored rows share a VDD rail and an N-well. For each uncovered rail,
+# exchange one two-site filler for a body tap before routing. Keep the
+# existing tapcell grid and placement unchanged where it already covers.
+proc complete_controller_taps {} {
+    set block [ord::get_db_block]
+    set tap [[ord::get_db] findMaster TAPCELL_ASAP7_75t_R]
+    set fill [[ord::get_db] findMaster FILLER_ASAP7_75t_R]
+    if {$tap eq "NULL" || $fill eq "NULL" ||
+        [$tap getWidth] != [$fill getWidth] || [$tap getHeight] != [$fill getHeight]} {
+        error "PERIPHERY_STRUCTURE: expected matching two-site ASAP7 tap and filler"
+    }
+    set die [$block getDieArea]
+    set center [expr {([$die xMin] + [$die xMax]) / 2}]
+    set occupied {}
+    set choices {}
+    set rails {}
+    foreach row [$block getRows] {
+        set bb [$row getBBox]
+        switch [$row getOrient] {
+            R0 { set y [$bb yMax] }
+            MX { set y [$bb yMin] }
+            default { error "PERIPHERY_STRUCTURE: unsupported controller row orientation" }
+        }
+        dict set rails [$bb yMin] $y
+    }
+    foreach inst [$block getInsts] {
+        set master [$inst getMaster]
+        if {$master ne $tap && $master ne $fill} { continue }
+        set bb [$inst getBBox]
+        set y [dict get $rails [$bb yMin]]
+        if {$master eq $tap} {
+            dict set occupied $y 1
+            continue
+        }
+        set x [expr {([$bb xMin] + [$bb xMax]) / 2}]
+        set cost [expr {abs($x - $center)}]
+        if {![dict exists $choices $y] || $cost < [lindex [dict get $choices $y] 0]} {
+            dict set choices $y [list $cost $inst]
+        }
+    }
+    if {![dict size $rails]} { error "PERIPHERY_STRUCTURE: no controller rows" }
+    # Check the entire plan before changing any physical cells.
+    set missing {}
+    foreach y [lsort -unique -integer [dict values $rails]] {
+        if {[dict exists $occupied $y]} { continue }
+        if {![dict exists $choices $y]} {
+            error "PERIPHERY_STRUCTURE: no tap site for VDD rail at y=$y"
+        }
+        lappend missing $y
+    }
+    foreach y $missing {
+        # Physical-only cells have no Liberty pins for swapMaster.
+        set inst [lindex [dict get $choices $y] 1]
+        set orient [$inst getOrient]
+        set bb [$inst getBBox]
+        set x0 [$bb xMin]
+        set y0 [$bb yMin]
+        odb::dbInst_destroy $inst
+        set inst [odb::dbInst_create $block $tap "CTRL_TAP_$y"]
+        $inst setOrient $orient
+        $inst setLocation $x0 $y0
+        $inst setPlacementStatus FIRM
+        dict set occupied $y 1
+    }
+    puts "Controller tap coverage: [dict size $occupied] VDD rails"
+}
+complete_controller_taps
+global_connect
 global_route
 set_thread_count [expr {min(8, [cpu_count])}]
 detailed_route -output_drc detailed_route_drc.rpt -droute_end_iter 30

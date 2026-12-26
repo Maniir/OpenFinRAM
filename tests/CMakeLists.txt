@@ -22,3 +22,9 @@ target_link_libraries(unit_tests gtest_main gdstk)
 
 include(GoogleTest)
 gtest_discover_tests(unit_tests)
+
+find_program(OPENROAD_EXECUTABLE NAMES openroad)
+if(OPENROAD_EXECUTABLE)
+    add_test(NAME controller_taps
+             COMMAND "${OPENROAD_EXECUTABLE}" -exit "${CMAKE_CURRENT_SOURCE_DIR}/test_controller_taps.tcl")
+endif()
