@@ -287,8 +287,18 @@ foreach box [$swire getWires] {
 }
 foreach {name first} {VSS 0 VDD 270} {
     set vias {}
-    foreach box [[lindex [[[ord::get_db_block] findNet $name] getSWires] 0] getWires] {
-        if {[$box isVia]} { dict incr vias [expr {([$box yMin] + [$box yMax]) / 2}] }
+    set swire [lindex [[[ord::get_db_block] findNet $name] getSWires] 0]
+    foreach box [$swire getWires] {
+        if {![$box isVia]} { continue }
+        set y [expr {([$box yMin] + [$box yMax]) / 2}]
+        dict incr vias $y
+        # pdngen drops the 11 nm M4 end caps on the 120 x 24 nm V4 bars.
+        # Reserve both ends before signal routing (V4.M4.EN.1).
+        set via [$box getBlockVia]
+        if {$via ne "NULL" && [[$via getBottomLayer] getName] eq "M4"} {
+            set x [expr {([$box xMin] + [$box xMax]) / 2}]
+            odb::dbSBox_create $swire [$tech findLayer M4] [expr {$x - 71}] [expr {$y - 12}] [expr {$x + 71}] [expr {$y + 12}] DRCFILL
+        }
     }
     for {set y $first} {$y <= [[[ord::get_db_block] getDieArea] yMax]} {incr y 540} {
         if {![dict exists $vias $y] || [dict get $vias $y] % 4 != 0} { error "PERIPHERY_STRUCTURE: $name rail at y=$y has no complete via stack" }

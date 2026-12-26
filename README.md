@@ -92,13 +92,19 @@ cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on
   their labeled layers, including routed OpenROAD M4/M5 control/address pins.
 - `python3 tests/check_array_connections.py path/to/macro.gds path/to/macro.lef`
   checks the M1–M5 metal and vias of a single bank for opens and shorts
-  at the controller and array interfaces. This check excludes transistor
-  extraction and device matching.
+  at the controller and array interfaces. It also probes M1 supply pins
+  on controller cells, including filler-only rows, and checks the M4 and M5
+  end enclosures of the controller's V4 power bars in the assembled SRAM.
+  Device matching is a separate step.
 - `python3 tests/check_lvs.py path/to/macro.gds tmp/sram_flat_<timestamp>.sp`
   extracts the transistors and wiring with KLayout's Python module and compares
   them with the netlist by topology, width and pin name. Supplies that are
   shorted, or joined only through a well or the substrate, fail. Body terminals,
   parasitics and transistor lengths are not compared.
+- Run `python3 tests/test_supply_faults.py path/to/sram_x64x16x1.gds tmp/sram_flat_<timestamp>.sp`
+  on a fresh 256 × 16 build with the matching LEF beside the GDS. It checks the
+  original files, then verifies that temporary copies with the well-tap short,
+  missing bottom ground stacks or missing M4 end caps each fail for the right reason.
 
 `scripts/fix_leaf_cells.py` holds the corrections made to the leaf-cell library
 `tech/gds/srambank_32b_boundary_2.gds`, with the reason for each.

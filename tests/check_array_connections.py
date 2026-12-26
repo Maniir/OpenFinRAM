@@ -88,6 +88,32 @@ def check(gds, lef):
     expected = inputs | bus("D", width) | bus("Q", width) | {"vdd", "vss"}
     require(ports == expected, f"LEF pin mismatch: {ports ^ expected}")
     ctrl = wrapper.trans * decoder.trans
+
+    # A rail serving only fillers can float without changing the extracted
+    # transistor networks. Probe the actual M1 pins, even on those rows.
+    m1 = layout.layer(19, 251)
+    supplies = set()
+    for inst in decoder.cell.each_inst():
+        for label, at in labels(inst.cell, m1):
+            name = label.lower()
+            if name in ("vdd", "vss"):
+                for trans in inst.cell_inst.each_trans():
+                    probe(19, ctrl * trans * at, name, inst.cell.name)
+                supplies.add(name)
+    require(supplies == {"vdd", "vss"}, "missing controller M1 supply labels")
+
+    # A flush V4 bar makes electrical contact but can escape the KLayout
+    # enclosure check. Check the two opposite ends in the assembled macro,
+    # including the M5 extensions supplied by the arrays at the outer rails.
+    end = round(0.011 / layout.dbu)
+    for via in layers[45].each():
+        box = via.bbox()
+        if box.width() != round(0.120 / layout.dbu) or box.height() != round(0.024 / layout.dbu):
+            continue
+        for layer, dx, dy in ((40, end, 0), (50, 0, end)):
+            require((db.Region(box.enlarged(dx, dy)) - layers[layer]).is_empty(),
+                    f"M{layer // 10} lacks 11 nm enclosure of V4 supply bar at {box}")
+
     seen = set()
     for name, at in labels(decoder.cell, layout.layer(40, 251)):
         probe(40, ctrl * at, name, "controller")
